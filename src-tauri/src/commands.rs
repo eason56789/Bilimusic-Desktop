@@ -378,11 +378,20 @@ pub fn app_version(args: serde_json::Value) -> Result<serde_json::Value, String>
 
 // ============================== audio (1 个) ==============================
 
-/// 原通道 `audio:prepare`(P0 桩)。
+/// 原通道 `audio:prepare`。位置参数:args[0]=Song, args[1]=html5Fallback(bool,可缺省)。
+/// 实际编排见 media::prepare(NETEASE/LOCAL 已实装;BILIBILI 等分支随 P1 后续接入)。
 #[tauri::command]
-pub fn audio_prepare(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("audio:prepare")
+pub async fn audio_prepare(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| Vec::new());
+    let song = arr.first().cloned().unwrap_or(serde_json::Value::Null);
+    let html5_fallback = arr.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+    crate::media::prepare_audio_ipc(&app, song, html5_fallback).await
 }
 
 
@@ -829,11 +838,36 @@ pub fn library_get(
     }
 }
 
-/// 原通道 `library:getFavorites`(P0 桩)。
+/// 原通道 `library:getFavorites`(只读):favoriteIds 顺序映射到 songs,缺失跳过。
+/// 与 ipc.ts:1082-1086 语义一致;绝不写 library.json。
 #[tauri::command]
-pub fn library_get_favorites(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn library_get_favorites(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
     let _ = args;
-    stub("library:getFavorites")
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("library:getFavorites 解析应用数据目录失败: {}", e))?;
+    let path = dir.join("library.json");
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("library:getFavorites 读取失败: {}", e))?;
+    let root: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("library.json 解析失败: {}", e))?;
+    let songs = root.get("songs").cloned().unwrap_or(serde_json::json!({}));
+    let empty = Vec::new();
+    let ids = root
+        .get("favoriteIds")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    let out: Vec<serde_json::Value> = ids
+        .iter()
+        .filter_map(|id| id.as_str())
+        .filter_map(|id| songs.get(id).cloned())
+        .collect();
+    Ok(serde_json::Value::Array(out))
 }
 
 /// 原通道 `library:importSourcePlaylist`(P0 桩)。

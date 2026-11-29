@@ -11,8 +11,13 @@
  */
 export function bmUrl(url: string): string {
   if (!url.startsWith('bmedia://')) return url
-  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+  if (isTauri()) {
     return url.replace(/^bmedia:\/\//, 'http://bmedia.localhost/')
   }
   return url
+}
+
+/** 是否运行在 Tauri(WebView2)宿主;Electron 渲染层为 false。 */
+export function isTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }

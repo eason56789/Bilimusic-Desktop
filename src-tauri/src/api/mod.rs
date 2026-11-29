@@ -1,10 +1,13 @@
-//! 平台 API 客户端层(P1:网易云音乐核心端口)。
+//! 平台 API 客户端层(P1)。
 //!
-//! 当前阶段尚未在 lib.rs 中挂载;由 `src-tauri/tests/netease_duipai.rs` 通过
-//! `#[path = "../src/api/mod.rs"]` 纳入测试构建。后续接线时在 lib.rs 中
-//! 声明 `pub mod api;` 即可,无需改动本模块。
+//! 已挂载于 lib.rs(`pub mod api;`),由 media/prepare.rs 与 commands.rs 调用。
+//! 各模块与 TS 源文件的对应关系见各自模块头注释;对拍/联调测试在 src-tauri/tests/。
 #![allow(dead_code)]
 
-pub mod netease_crypto;
-pub mod netease;
+pub mod bilibili;
 pub mod http;
+pub mod kugou_url;
+pub mod netease;
+pub mod netease_crypto;
+pub mod qq_url;
+pub mod wbi;

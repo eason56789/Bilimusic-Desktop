@@ -18,14 +18,15 @@
 - [x] `bmedia://proxy/` 远程流代理（Range 透传）
 - [x] 渲染层 URL 形态适配（bmUrl helper:Tauri→http://bmedia.localhost,Electron 保持 bmedia://;6 处接入点）+ CSP 放行
 - [x] 网易云加密内核（weapi/eapi/linuxapi 对拍字节级一致 + 真机 search/getSongUrl 通过）
-- [~] audio:prepare — NETEASE 编排接线中（加密与取 URL 已通,prepare 命令待接）
-- [ ] audio:prepare — BILIBILI（DASH fnval 80→16→html5、30280>30232>30216、缓存下载+进度、失败回退 proxy）
-- [ ] audio:prepare — QQMUSIC（vkey、TTL 8min）
-- [ ] audio:prepare — KUGOU（getSongInfo.php、TTL 8min）
-- [ ] audio:prepare — QISHUI（直链 + Referer 代理）
-- [ ] audio:prepare — LOCAL（注册白名单）
-- [ ] 音频缓存 512MB LRU（mtime 淘汰、占用文件容忍）+ app:clearCache
-- [ ] prepare 抢占（新歌取消旧下载 AbortController）+ audio:progress 事件
+- [x] audio:prepare — NETEASE（真机播放 E2E:CDP 实测位置 0:02→0:05 前进,经 proxy 流式）
+- [x] audio:prepare — BILIBILI（WBI 对拍字节级一致 + 真机 320k DASH 解析 + mp4 缓存下载 + local 206 服务;真机播放 E2E）
+- [x] audio:prepare — QQMUSIC（musicu.fcg vkey 真机取链通过;UI 验证待 P2 搜索接入）
+- [x] audio:prepare — KUGOU（getSongInfo 真机取链通过;UI 验证待 P2 搜索接入）
+- [~] audio:prepare — QISHUI（P5:汽水 API Rust 重实现后接入,当前 unsupported song）
+- [x] audio:prepare — LOCAL（注册白名单 + local 服务）
+- [x] 音频缓存 512MB LRU（mtime 淘汰、占用文件容忍;下载后自动 prune;app:clearCache 命令待接）
+- [x] prepare 抢占（generation 计数器等价 AbortController）+ audio:progress 事件（resolving/downloading/done）
+- [d] B站 m4s:WebView2 <audio> 不支持 DASH 音频 fMP4(实测 code 4,Electron 可播)→ Tauri 下 B站歌直接走 html5 mp4(Rust html5_fallback 跳过 m4s 缓存 + 渲染层 isTauri 直接 prefer),免去错误重试往返
 - [ ] 渲染层 Web Audio（EQ/变调 worklet/频谱）在 WebView2 实测
 - [ ] mediaSession（SMTC）实测
 

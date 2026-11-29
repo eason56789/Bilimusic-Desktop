@@ -11,7 +11,7 @@ import type {
   UpdateInfo
 } from '@shared/types'
 import { api } from './lib/api'
-import { bmUrl } from './lib/mediaUrl'
+import { bmUrl, isTauri } from './lib/mediaUrl'
 import { detectChorus } from './lib/chorus'
 import { toast, toastError } from './lib/toast'
 
@@ -459,7 +459,12 @@ export const useStore = create<PlayerState>((set, get) => {
       return
     }
     try {
-      const prepared = await api.audioPrepare(song, html5Fallback)
+      const prepared = await api.audioPrepare(
+        song,
+        // WebView2 的 <audio> 不支持 B站 DASH m4s(fMP4,实测 code 4),
+        // Tauri 宿主下 B站歌直接走 html5 mp4,免去"先错一次再重试"的往返
+        html5Fallback || (isTauri() && song.source === 'BILIBILI')
+      )
       // 已被更新的播放请求抢占:丢弃这次结果,什么都不写
       if (isStale(seq) || get().current?.id !== song.id) return
       // 试听片段(VIP/付费歌,登录后常见):播到 0:20 就触发 ended 跳下一首,
