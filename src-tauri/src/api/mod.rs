@@ -1,4 +1,4 @@
-//! 平台 API 客户端层(P1)。
+//! 平台 API 客户端层(P1/P2)。
 //!
 //! 已挂载于 lib.rs(`pub mod api;`),由 media/prepare.rs 与 commands.rs 调用。
 //! 各模块与 TS 源文件的对应关系见各自模块头注释;对拍/联调测试在 src-tauri/tests/。
@@ -7,7 +7,10 @@
 pub mod bilibili;
 pub mod http;
 pub mod kugou_url;
+pub mod lyrics;
 pub mod netease;
 pub mod netease_crypto;
+pub mod netease_lyric;
+pub mod qq_lyrics;
 pub mod qq_url;
 pub mod wbi;

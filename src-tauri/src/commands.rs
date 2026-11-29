@@ -980,11 +980,13 @@ pub fn library_update_playlist(args: serde_json::Value) -> Result<serde_json::Va
 
 // ============================== lyrics (2 个) ==============================
 
-/// 原通道 `lyrics:get`(P0 桩)。
+/// 原通道 `lyrics:get`。位置参数:args[0]=Song。
+/// 返回 LyricsResult 原样(ipc.ts:1006 不包 ApiResponse)。
 #[tauri::command]
-pub fn lyrics_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("lyrics:get")
+pub async fn lyrics_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song = arr.first().cloned().unwrap_or(serde_json::Value::Null);
+    Ok(crate::api::lyrics::get_lyrics(&song).await)
 }
 
 /// 原通道 `lyrics:setSongOffset`(P0 桩)。

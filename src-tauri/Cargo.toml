@@ -29,3 +29,5 @@ base64 = "0.22"
 hex = "0.4"
 rand = "0.8"
 num-bigint = "0.4"
+# QRC 歌词 zlib 解压(TS inflateSync/inflateRawSync)
+flate2 = "1"

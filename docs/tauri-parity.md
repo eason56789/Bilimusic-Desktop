@@ -46,11 +46,12 @@
 - [ ] api:comments（聚合 bili+ne+qq）
 - [ ] api:pages:get（B站分P）
 - [ ] search:suggest（联合）
-- [ ] lyrics:get — LRC/YRC 解析（含行 JSON YRC）+ 歌词健全性
-- [ ] lyrics:get — QQ QRC（hex→3DES-ECB 自研位序→zlib inflate）
-- [ ] lyrics:get — B站 AI 字幕（playurl subtitle）
-- [ ] lyrics:get — 汽水歌词
-- [ ] lyrics:setSongOffset / 跨平台歌词匹配（ipc.ts 评分）
+- [x] lyrics:get — LRC/YRC 解析（含行 JSON YRC）+ 时间轴健全性（15 项对拍字节级一致）
+- [x] lyrics:get — QQ QRC（hex→3DES-ECB 自研位序逐字节一致 + flate2 zlib 解压接线;真机 rich:true 逐字）
+- [x] lyrics:get — 聚合层（网易云精确 ID / QQ 原生 / QQ·酷狗经网易云搜索匹配 + 逐字补齐来源 1/2 + 200 条缓存;三条路径真机通过）
+- [~] lyrics:get — QQ 跨平台找词 findQqRichLyrics（等 QQ 搜索接入）/ B站 AI 字幕（P2 后续）
+- [ ] lyrics:get — 汽水歌词（P5）
+- [ ] lyrics:setSongOffset（P3 曲库写入）
 
 ## P3 曲库/导入/登录
 - [ ] library:* 全部 19 个命令（含 setSetting 白名单与副作用、resetSettings 分区、pruneSongs）

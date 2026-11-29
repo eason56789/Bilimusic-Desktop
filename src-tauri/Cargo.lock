@@ -133,6 +133,7 @@ dependencies = [
  "cipher",
  "des",
  "ecb",
+ "flate2",
  "hex",
  "md-5",
  "num-bigint",
