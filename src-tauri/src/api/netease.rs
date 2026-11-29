@@ -608,3 +608,142 @@ pub async fn search_songs(keyword: &str, limit: u32, offset: u32) -> HttpResult<
         "total": total,
     }))
 }
+
+// ============ 官方搜索联想(TS searchSuggest 1023-1054) ============
+
+/// TS `searchSuggest`:weapi search/suggest/keyword(limit 8)→ 热搜兜底。
+/// 三段降级:1) suggest/keyword;2) 载荷带 csrf_token 变体;3) 热搜列表按包含关系过滤。
+pub async fn search_suggest(keyword: &str) -> HttpResult<Value> {
+    let kw = keyword.trim().to_string();
+    let mut out: Vec<Value> = Vec::new();
+    let mut push = |out: &mut Vec<Value>, v: &Value| {
+        if let Some(s) = v.as_str() {
+            let s = s.trim();
+            if !s.is_empty() && !out.iter().any(|x| x.as_str() == Some(s)) {
+                out.push(Value::String(s.to_string()));
+            }
+        }
+    };
+    // 解析 suggest 响应:orderMatch/usermatch/song/artists/albums/playlists/mvid 等段
+    let parse = |out: &mut Vec<Value>, json: &Value| {
+        if let Some(result) = json.get("result") {
+            for key in ["orderMatch", "usermatch", "song", "artists", "albums", "playlists", "mvid"] {
+                if let Some(list) = result.get(key).and_then(Value::as_array) {
+                    for it in list {
+                        // orderMatch 项是纯字符串,其余是对象
+                        match it {
+                            Value::String(_) => push(out, it),
+                            _ => {
+                                if let Some(name) = it.get("name").or_else(|| it.get("nickname")).and_then(Value::as_str) {
+                                    push(out, &Value::String(name.to_string()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let mut payload = format!(
+        "{{\"keyword\":{},\"limit\":\"8\"}}",
+        json_quote(&kw)
+    );
+    if cookies().get("__csrf").is_none() {
+        // 预热会话(带默认指纹 cookie 的轻量请求)
+        let _ = weapi_post("/search/get", "{\"s\":\" \",\"type\":\"1\",\"limit\":\"1\",\"offset\":\"0\"}").await;
+    }
+    let csrf = cookies().get("__csrf").cloned().unwrap_or_default();
+    if !csrf.is_empty() {
+        payload = format!(
+            "{{\"keyword\":{},\"limit\":\"8\",\"csrf_token\":{}}}",
+            json_quote(&kw),
+            json_quote(&csrf)
+        );
+    }
+    if let Ok(json) = weapi_post("/search/suggest/keyword", &payload).await {
+        parse(&mut out, &json);
+        if !out.is_empty() {
+            return Ok(Value::Array(out.into_iter().take(8).collect()));
+        }
+    }
+    // 变体:csrf 放载荷再试
+    if let Ok(json) = weapi_post(
+        "/search/suggest/keyword",
+        &format!("{{\"keyword\":{},\"limit\":\"8\",\"csrf_token\":{}}}", json_quote(&kw), json_quote(&csrf)),
+    )
+    .await
+    {
+        parse(&mut out, &json);
+        if !out.is_empty() {
+            return Ok(Value::Array(out.into_iter().take(8).collect()));
+        }
+    }
+    // 兜底:热搜列表按包含关系过滤
+    if let Ok(hot) = weapi_post("/hotsearchlist/get", "{}").await {
+        let mut words: Vec<String> = Vec::new();
+        if let Some(list) = hot.pointer("/data").and_then(Value::as_array) {
+            for it in list {
+                if let Some(w) = it.get("searchWord").and_then(Value::as_str) {
+                    words.push(w.to_string());
+                }
+            }
+        }
+        if words.is_empty() {
+            if let Some(list) = hot.pointer("/result/hots").and_then(Value::as_array) {
+                for it in list {
+                    if let Some(w) = it.get("first").and_then(Value::as_str) {
+                        words.push(w.to_string());
+                    }
+                }
+            }
+        }
+        let kwl = kw.to_lowercase();
+        for w in words {
+            let wl = w.to_lowercase();
+            if wl.contains(&kwl) || kwl.contains(&wl) {
+                push(&mut out, &Value::String(w));
+            }
+        }
+    }
+    Ok(Value::Array(out.into_iter().take(8).collect()))
+}
+
+// ============ 歌曲评论(TS getMusicComments 901-932) ============
+
+/// TS `getMusicComments`:公开接口 `api/v1/resource/comments/R_SO_4_{id}`(明文 GET)。
+/// comments 恒为时间倒序(sortType 被服务端忽略);热度取响应内置 hotComments(仅首页)。
+pub async fn get_music_comments(song_id: u64, offset: u32, limit: u32, order: &str) -> HttpResult<Value> {
+    let url = format!(
+        "https://music.163.com/api/v1/resource/comments/R_SO_4_{song_id}?limit={limit}&offset={offset}"
+    );
+    let json = plain_get(&url).await?;
+    let map = |c: &Value| {
+        serde_json::json!({
+            "id": c.get("commentId").cloned().unwrap_or(Value::Null),
+            "user": c.pointer("/user/nickname").and_then(Value::as_str).unwrap_or("未知"),
+            "avatar": c.pointer("/user/avatarUrl").and_then(Value::as_str).unwrap_or(""),
+            "content": c.get("content").and_then(Value::as_str).unwrap_or(""),
+            "time": c.get("time").and_then(Value::as_i64).unwrap_or(0),
+            "likedCount": c.get("likedCount").and_then(Value::as_i64).unwrap_or(0),
+        })
+    };
+    if order == "hot" {
+        if offset > 0 {
+            return Ok(serde_json::json!({ "total": 0, "comments": [], "hasMore": false }));
+        }
+        let hot: Vec<Value> = json
+            .get("hotComments")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(&map).collect())
+            .unwrap_or_default();
+        return Ok(serde_json::json!({ "total": hot.len(), "comments": hot, "hasMore": false }));
+    }
+    let comments: Vec<Value> = json
+        .get("comments")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(&map).collect())
+        .unwrap_or_default();
+    let has_more = json.get("more").and_then(Value::as_bool).unwrap_or(false);
+    let total = json.get("total").and_then(Value::as_i64).unwrap_or(0);
+    Ok(serde_json::json!({ "total": total, "comments": comments, "hasMore": has_more }))
+}

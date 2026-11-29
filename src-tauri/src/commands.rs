@@ -13,6 +13,7 @@
 //! 安全红线:绝不写 library.json;不创建托盘/悬浮窗/登录窗;不发任何网络请求。
 
 use tauri::Manager;
+use serde_json::Value;
 
 /// P0 未实装命令的统一桩:返回 Err,消息使用原 Electron channel 名,便于与渲染层日志对齐。
 fn stub(channel: &str) -> Result<serde_json::Value, String> {
@@ -70,11 +71,150 @@ pub fn api_chart_songs(args: serde_json::Value) -> Result<serde_json::Value, Str
     stub("api:chartSongs")
 }
 
-/// 原通道 `api:comments`(P0 桩)。
+/// TODO(P2 后续):B站评论(bilibili 评论客户端移植后接)、跨平台 findNeteaseMatch。
 #[tauri::command]
-pub fn api_comments(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:comments")
+pub async fn api_comments(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::{netease, qq_comments};
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song = arr.first().cloned().unwrap_or(Value::Null);
+    let offset = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let order = arr
+        .get(2)
+        .and_then(|v| v.as_str())
+        .unwrap_or("hot")
+        .to_string();
+    let platform = arr.get(3).and_then(|v| v.as_str()).map(str::to_owned);
+    let aggregate = arr.get(4).and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let ok_r = |data: Value| Ok(serde_json::json!({ "ok": true, "data": data }));
+    let err_r = |msg: &str| Ok(serde_json::json!({ "ok": false, "error": msg }));
+
+    let fetch_netease = || async {
+        let Some(id) = song.get("neteaseId").and_then(|v| v.as_u64()).filter(|v| *v != 0) else {
+            return err_r("网易云未找到对应歌曲");
+        };
+        match netease::get_music_comments(id, offset, 20, &order).await {
+            Ok(r) => ok_r(r),
+            Err(e) => err_r(&e.0),
+        }
+    };
+    let fetch_qq = || async {
+        // TS: song.qqId(数字 id 字符串)优先;仅 mid 时 H 的 qq_comments 内部解析数字 id
+        let qid = song
+            .get("qqId")
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                song.get("qqMid")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let Some(qid) = qid else {
+            return err_r("网易云未找到对应歌曲");
+        };
+        match qq_comments::qq_comments(&qid, offset, 20, &order).await {
+            Ok(r) => ok_r(r),
+            Err(e) => err_r(&e.0),
+        }
+    };
+
+    // 聚合模式:并发拉取可用平台,合并混排(TS 810-843;B站评论待后续)
+    if aggregate {
+        let jobs: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send>>)> = vec![
+            ("netease", Box::pin(fetch_netease())),
+            ("qq", Box::pin(fetch_qq())),
+        ];
+        let mut valid: Vec<(String, Value)> = Vec::new();
+        for (p, run) in jobs {
+            if let Ok(serde_json::Value::Object(map)) = run.await {
+                let ok_flag = map.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let data = map.get("data").cloned().unwrap_or(Value::Null);
+                let n = data
+                    .get("comments")
+                    .and_then(|c| c.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                if ok_flag && n > 0 {
+                    valid.push((p.to_string(), data));
+                }
+            }
+        }
+        if valid.is_empty() {
+            return err_r("各平台均未找到评论区");
+        }
+        let mut merged: Vec<Value> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (p, data) in &valid {
+            if let Some(list) = data.get("comments").and_then(|c| c.as_array()) {
+                for c in list {
+                    let content = c.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    if content.trim().is_empty() {
+                        continue;
+                    }
+                    let user = c.get("user").and_then(|v| v.as_str()).unwrap_or("");
+                    let key = format!("{}:{}:{}", p, user, content.chars().take(60).collect::<String>());
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    seen.insert(key);
+                    let mut item = c.clone();
+                    item["platform"] = Value::String(p.clone());
+                    merged.push(item);
+                }
+            }
+        }
+        let hot_order = order == "hot";
+        merged.sort_by(|a, b| {
+            let key = |v: &Value| {
+                if hot_order {
+                    v.get("likes").and_then(Value::as_i64).unwrap_or(0)
+                } else {
+                    v.get("time").and_then(Value::as_i64).unwrap_or(0)
+                }
+            };
+            key(b).cmp(&key(a))
+        });
+        let per_page = 30i64;
+        let total = merged.len() as i64;
+        let start = (offset as i64).max(0) as usize;
+        let end = (((offset as i64) + per_page).max(0) as usize).min(merged.len());
+        let page_comments = &merged[start.min(merged.len())..end];
+        return ok_r(serde_json::json!({
+            "total": total,
+            "hasMore": (offset as i64) + per_page < total,
+            "comments": page_comments,
+        }));
+    }
+
+    // 显式指定平台
+    match platform.as_deref() {
+        Some("qq") => return fetch_qq().await,
+        Some("netease") => return fetch_netease().await,
+        Some("bilibili") => return err_r("B站评论获取失败"),
+        _ => {}
+    }
+    // 默认:原曲平台优先(TS 845-856)
+    let source = song.get("source").and_then(Value::as_str).unwrap_or("");
+    if source == "QQMUSIC" || song.get("qqMid").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false) {
+        return fetch_qq().await;
+    }
+    if source == "KUGOU" {
+        let ne = fetch_netease().await?;
+        let ne_ok = ne.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if ne_ok {
+            return Ok(ne);
+        }
+        return fetch_qq().await;
+    }
+    if song.get("neteaseId").and_then(Value::as_u64).unwrap_or(0) != 0 {
+        return fetch_netease().await;
+    }
+    err_r("该来源暂不支持评论(可在播放后查看B站评论)")
 }
 
 /// P0 实装(原通道 `api:desktopSources`):返回桌面采集源占位列表。
@@ -100,18 +240,27 @@ pub fn api_get_recognize_token(args: serde_json::Value) -> Result<serde_json::Va
     stub("api:getRecognizeToken")
 }
 
-/// 原通道 `api:kugouArtistSongs`(P0 桩)。
+/// api:kugouArtistSongs(artistId) → ok(Song[])。TS getKugouArtistSongs(artistId, 1, 50)。
 #[tauri::command]
-pub fn api_kugou_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:kugouArtistSongs")
+pub async fn api_kugou_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let sid = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::kugou_search::kugou_artist_songs(&sid, 1).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:kugouSearch`(P0 桩)。
+/// api:kugouSearch(keyword, page) → ok(Song[])。TS kugou.searchKugouSongs(keyword, page, 30)。
 #[tauri::command]
-pub fn api_kugou_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:kugouSearch")
+pub async fn api_kugou_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    match crate::api::kugou_search::kugou_search(&kw, page, 30).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// 原通道 `api:kugouSearchArtists`(P0 桩)。
@@ -242,32 +391,51 @@ pub fn api_netease_search_playlists(args: serde_json::Value) -> Result<serde_jso
     stub("api:neteaseSearchPlaylists")
 }
 
-/// 原通道 `api:qqArtistSongs`(P0 桩)。
+/// api:qqArtistSongs(artistId) → ok(Song[])。TS getQqArtistSongs(artistId, 1, 50)。
 #[tauri::command]
-pub fn api_qq_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:qqArtistSongs")
+pub async fn api_qq_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let mid = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::qq_search::qq_artist_songs(&mid, 1).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:qqSearch`(P0 桩)。
+/// api:qqSearch(keyword, page) → ok(Song[])。TS qqmusic.searchQqSongs(keyword, page, 30)。
 #[tauri::command]
-pub fn api_qq_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:qqSearch")
+pub async fn api_qq_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    match crate::api::qq_search::qq_search(&kw, page).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:qqSearchArtists`(P0 桩)。
+/// api:qqSearchArtists(keyword, page) → ok(SourceArtistBrief[])。
 #[tauri::command]
-pub fn api_qq_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:qqSearchArtists")
+pub async fn api_qq_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    match crate::api::qq_search::qq_search_artists(&kw, page).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:qqSearchPlaylists`(P0 桩)。
+/// api:qqSearchPlaylists(keyword, page) → ok(SourcePlaylistBrief[])。
 #[tauri::command]
-pub fn api_qq_search_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:qqSearchPlaylists")
+pub async fn api_qq_search_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    match crate::api::qq_search::qq_search_playlists(&kw, page).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// 原通道 `api:recognizeAudio`(P0 桩)。
@@ -284,11 +452,31 @@ pub fn api_set_recognize_token(args: serde_json::Value) -> Result<serde_json::Va
     stub("api:setRecognizeToken")
 }
 
-/// 原通道 `api:songClimax`(P0 桩)。
+/// api:songClimax(song) → HighlightPoint[] | null(不包 ApiResponse,ipc.ts:671 原样)。
 #[tauri::command]
-pub fn api_song_climax(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:songClimax")
+pub async fn api_song_climax(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song = arr.first().cloned().unwrap_or(serde_json::Value::Null);
+    let hash = song
+        .get("kugouHash")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            let id = song.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.starts_with("kg-") {
+                Some(id[3..].to_string())
+            } else {
+                None
+            }
+        });
+    match hash {
+        Some(h) => match crate::api::kugou_search::kugou_climax(&h).await {
+            Ok(points) => Ok(Value::Array(points)),
+            Err(_) => Ok(Value::Null),
+        },
+        None => Ok(Value::Null),
+    }
 }
 
 /// 原通道 `api:songDetail`(P0 桩)。
@@ -1143,11 +1331,22 @@ pub fn qq_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, S
 
 // ============================== search (1 个) ==============================
 
-/// 原通道 `search:suggest`(P0 桩)。
+/// 已接 netease;其余来源(bili/qq/qishui)联想待后续阶段。
 #[tauri::command]
-pub fn search_suggest(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("search:suggest")
+pub async fn search_suggest(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let source = arr.first().and_then(|v| v.as_str()).unwrap_or("");
+    let kw = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if kw.is_empty() || kw.len() > 100 {
+        return Ok(Value::Array(Vec::new()));
+    }
+    if source == "netease" {
+        return match crate::api::netease::search_suggest(&kw).await {
+            Ok(list) => Ok(list),
+            Err(_) => Ok(Value::Array(Vec::new())),
+        };
+    }
+    Ok(Value::Array(Vec::new()))
 }
 
 

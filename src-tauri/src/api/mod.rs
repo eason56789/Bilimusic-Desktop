@@ -6,11 +6,14 @@
 
 pub mod bilibili;
 pub mod http;
+pub mod kugou_search;
 pub mod kugou_url;
 pub mod lyrics;
 pub mod netease;
 pub mod netease_crypto;
 pub mod netease_lyric;
+pub mod qq_comments;
 pub mod qq_lyrics;
+pub mod qq_search;
 pub mod qq_url;
 pub mod wbi;

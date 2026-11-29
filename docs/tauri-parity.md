@@ -36,8 +36,11 @@
 - [x] 接线约定:api:* 命令一律包 ApiResponse({ok,data}/{ok:false,error}),与 ipc.ts ok/err 对齐
 - [~] api:biliSearch / biliSuggest（WBI 签名 + -403/-352 重试 + buvid 引导,客户端已通,命令待接）
 - [ ] api:neteaseSearch(+Playlists/Artists) / neteaseFindArtist / neteaseArtistSongs
-- [ ] api:qqSearch(+Playlists/Artists) / qqArtistSongs（musicu.fcg）
-- [ ] api:kugouSearch(+Playlists/Artists) / kugouArtistSongs
+- [x] api:qqSearch(+Playlists/Artists) / qqArtistSongs（musicu.fcg,真机 30 行;2001 配额抖动为 QQ 侧已知特性）
+- [x] api:kugouSearch / kugouArtistSongs（song_search_v2 真机;Kugou 歌单/歌手搜索待后续）
+- [x] api:songClimax（酷狗高潮点,真机 12900ms;不包 ApiResponse 与 ipc.ts 原样对齐）
+- [~] api:comments — 网易云原生(真机热评 15 条)+ QQ 原生(mid→数字 id 解析)+ 聚合模式(ne+qq 混排去重)已接;B站评论与跨平台匹配待 P2 后续
+- [~] search:suggest — netease 官方联想(三段降级);返回空需修;其余来源待后续
 - [ ] api:findArtist / artistDetail / artistSongs（跨平台统一）
 - [ ] api:neteasePlaylistSongs/Meta/ArtistDetail/Personalized
 - [ ] api:sourcePlaylistSongs（QQ/酷狗歌单预览）
