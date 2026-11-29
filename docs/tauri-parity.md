@@ -31,7 +31,10 @@
 - [ ] mediaSession（SMTC）实测
 
 ## P2 内容面
-- [ ] api:biliSearch / biliSuggest（WBI 签名 + -403/-352 重试 + buvid 引导）
+- [x] api:neteaseSearch（search_songs 归一化 + 封面批量补齐 + ApiResponse 包装;UI 实测 30 行真机结果）
+- [x] api:neteasePlaylistSongs/Meta/Personalized/ArtistSongs/ArtistDetail（6 项真机联调:热歌榜 200 首/推荐 12/周杰伦 591 歌 1930 万粉丝/海阔天空明细）
+- [x] 接线约定:api:* 命令一律包 ApiResponse({ok,data}/{ok:false,error}),与 ipc.ts ok/err 对齐
+- [~] api:biliSearch / biliSuggest（WBI 签名 + -403/-352 重试 + buvid 引导,客户端已通,命令待接）
 - [ ] api:neteaseSearch(+Playlists/Artists) / neteaseFindArtist / neteaseArtistSongs
 - [ ] api:qqSearch(+Playlists/Artists) / qqArtistSongs（musicu.fcg）
 - [ ] api:kugouSearch(+Playlists/Artists) / kugouArtistSongs

@@ -317,3 +317,294 @@ pub async fn search(keyword: &str, offset: u32) -> HttpResult<Value> {
     );
     weapi_post("/search/get", &payload).await
 }
+
+// ============ 明文 POST(TS callApi 的 'API' 模式,无加密) ============
+
+/// TS `callApi`:明文 POST `https://music.163.com/api{path}`,体为
+/// `URLSearchParams` 表单键值(不加密,默认带 Cookie)。仅本文件内部使用。
+async fn api_post_form(path: &str, form: &[(&str, String)]) -> HttpResult<Value> {
+    let p = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    let url = format!("https://music.163.com/api{p}");
+    let body = form
+        .iter()
+        .map(|(k, v)| format!("{k}={}", http::form_urlencode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut headers = base_headers();
+    add_cookie_header(&mut headers)?;
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let resp = http::http_post_text(&url, body.as_bytes(), &headers).await?;
+    merge_set_cookies(&resp.set_cookies);
+    serde_json::from_str(&resp.text)
+        .map_err(|e| HttpError(format!("JSON parse error: {e}; body: {}", http::head(&resp.text, 200))))
+}
+
+// ============ 歌曲明细(TS getSongDetail 589-598 / getSongDetailRaw 599-626) ============
+
+/// 批量歌曲明细:WEAPI `/v3/song/detail`,载荷
+/// `{"c":"[{\"id\":...},...]","ids":"[...]"}`(与 TS getSongDetail 一致;
+/// getSongDetailRaw 是单 id 特例,`song_detail(&[id])` 同样覆盖)。
+/// 返回原始 JSON(`songs` 数组:al/ar album publishTime pop fee 等全量字段,
+/// `api:songDetail` 弹窗所需的 专辑/发行时间/人气/付费标记 都在里面)。
+pub async fn song_detail(ids: &[u64]) -> HttpResult<Value> {
+    let c: Vec<String> = ids.iter().map(|id| format!("{{\\\"id\\\":{id}}}")).collect();
+    let ids_csv: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    let payload = format!(
+        "{{\"c\":\"[{}]\",\"ids\":\"[{}]\"}}",
+        c.join(","),
+        ids_csv.join(",")
+    );
+    weapi_post("/v3/song/detail", &payload).await
+}
+
+// ============ 歌单(TS getPlaylistDetail 670-674 / getPlaylistDetailWithMeta
+// 675-696 / getPlaylistMeta 735-760) ============
+
+/// 歌单曲目聚合单批条数(TS getPlaylistDetailWithMeta 的 batch = 500)。
+const PLAYLIST_SONGS_BATCH: usize = 500;
+
+/// 歌单全部曲目:明文 GET `/api/v6/playlist/detail?id={id}&n=100000&s=8`
+/// 取 trackIds,再按 500/批 WEAPI `/v3/song/detail` 拉明细(TS 逐字段一致)。
+/// 返回 TS-shaped 聚合对象 `{name, coverUrl, songs:[原始 v3 明文...]}`,
+/// 即 TS getPlaylistDetailWithMeta 的形状(songs 不做 songFromNetease 映射,
+/// 保留端点原始 JSON)。
+pub async fn playlist_songs(playlist_id: u64) -> HttpResult<Value> {
+    let url = format!(
+        "https://music.163.com/api/v6/playlist/detail?id={playlist_id}&n=100000&s=8"
+    );
+    let json = plain_get(&url).await?;
+    let name = json
+        .pointer("/playlist/name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let cover_url = json
+        .pointer("/playlist/coverImgUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let track_ids: Vec<u64> = json
+        .pointer("/playlist/trackIds")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|t| t.get("id").and_then(Value::as_u64))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut songs: Vec<Value> = Vec::with_capacity(track_ids.len());
+    for batch in track_ids.chunks(PLAYLIST_SONGS_BATCH) {
+        let part = song_detail(batch).await?;
+        if let Some(arr) = part.get("songs").and_then(Value::as_array) {
+            songs.extend(arr.iter().cloned());
+        }
+    }
+    Ok(serde_json::json!({
+        "name": name,
+        "coverUrl": cover_url,
+        "songs": songs,
+    }))
+}
+
+/// 歌单元信息原始响应:明文 GET `/api/v6/playlist/detail?id={id}&n=10&s=8`
+/// (TS getPlaylistMeta 的同一端点)。返回原始 JSON(`code` + `playlist`:
+/// name/coverImgUrl/description/playCount/subscribedCount/shareCount/
+/// commentCount/createTime/updateTime/creator.nickname/tags/trackCount),
+/// TS 的 NeteasePlaylistMeta 扁平映射由调用方按需取字段。
+pub async fn playlist_meta(playlist_id: u64) -> HttpResult<Value> {
+    let url = format!("https://music.163.com/api/v6/playlist/detail?id={playlist_id}&n=10&s=8");
+    plain_get(&url).await
+}
+
+// ============ 歌手(TS getArtistSongs 726-734 / getArtistDetail 761-787) ============
+
+/// 歌手热门歌曲:WEAPI `/artist/top/song`,载荷
+/// `{"id":"{id}","order":"hot","limit":"{limit}","offset":"{offset}"}`。
+/// TS getArtistSongs 只传 `{id, order:'hot'}`(limit/offset 走服务端默认);
+/// NCMA artist_top_song 模块的标准参数是 `{order, id, limit, offset}`,
+/// Rust 签名按任务要求带 offset/limit(`limit=0` 回落 NCMA 默认 100)。
+/// 返回原始 JSON(`songs` 数组)。
+pub async fn artist_songs(artist_id: u64, offset: u32, limit: u32) -> HttpResult<Value> {
+    let limit = if limit == 0 { 100 } else { limit };
+    let payload = format!(
+        "{{\"id\":\"{artist_id}\",\"order\":\"hot\",\"limit\":\"{limit}\",\"offset\":\"{offset}\"}}"
+    );
+    weapi_post("/artist/top/song", &payload).await
+}
+
+/// 歌手详情:WEAPI `/v1/artist/{id}`(载荷 `{}`,带 name/picUrl/briefDesc/
+/// alias/musicSize/albumSize/mvSize) + WEAPI `/artist/follow/count/get`
+/// 取粉丝数(与 TS 一致:失败不影响主流程)。成功时把 `fansCount` 注入
+/// 返回 JSON 的 `artist` 对象。neteaseWiki.ts 复用同一资料(briefDesc 在
+/// 原始响应里,无需重复请求)。返回原始 JSON(`code` + `artist`)。
+pub async fn artist_detail(artist_id: u64) -> HttpResult<Value> {
+    let mut json = weapi_post(&format!("/v1/artist/{artist_id}"), "{}").await?;
+    if let Ok(fans) = weapi_post(
+        "/artist/follow/count/get",
+        &format!("{{\"id\":\"{artist_id}\"}}"),
+    )
+    .await
+    {
+        let n = fans
+            .pointer("/data/fansCnt")
+            .and_then(Value::as_i64)
+            .filter(|n| *n >= 0);
+        if let (Some(n), Some(artist)) = (n, json.get_mut("artist")) {
+            if artist.is_object() {
+                artist["fansCount"] = Value::from(n);
+            }
+        }
+    }
+    Ok(json)
+}
+
+// ============ 个性化推荐(TS getPersonalizedPlaylists 803-829) ============
+
+/// 推荐歌单条数(TS 默认 12;IPC api:neteasePersonalized 也传 12)。
+const PERSONALIZED_LIMIT: u32 = 12;
+
+/// 网易云推荐歌单(主页展示,无需登录)。与 TS 一致:先试明文公开接口
+/// `POST /api/personalized/playlist`(form: limit=12&total=true),结果为空
+/// 或请求失败再回落 WEAPI `/personalized`(limit=12)。返回原始 JSON
+/// (`code` + `result` 数组:id/name/picUrl/playCount/creator 等)。
+pub async fn personalized() -> HttpResult<Value> {
+    let plain = api_post_form(
+        "/personalized/playlist",
+        &[
+            ("limit", PERSONALIZED_LIMIT.to_string()),
+            ("total", "true".to_string()),
+        ],
+    )
+    .await;
+    if let Ok(json) = plain {
+        let non_empty = json
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .map_or(false, |a| !a.is_empty());
+        if non_empty {
+            return Ok(json);
+        }
+    }
+    weapi_post(
+        "/personalized",
+        &format!("{{\"limit\":\"{PERSONALIZED_LIMIT}\"}}"),
+    )
+    .await
+}
+
+// ============ Song 归一化(TS songFromNetease 492-510 + searchSongs 512-542) ============
+
+/// TS `songFromNetease`:网易云 v3/搜索原始对象 → 应用统一 Song 形状。
+/// fee=1 VIP / fee=4 数字专辑 / privilege.st<0 受限 → vipOnly。
+pub fn song_from_netease(raw: &Value) -> Value {
+    let fee = raw
+        .get("fee")
+        .and_then(Value::as_i64)
+        .or_else(|| raw.pointer("/privilege/fee").and_then(Value::as_i64))
+        .unwrap_or(0);
+    let st = raw.pointer("/privilege/st").and_then(Value::as_i64);
+    let blocked = matches!(st, Some(v) if v < 0);
+    let ar = raw.get("ar").or_else(|| raw.get("artists"));
+    let al = raw.get("al").or_else(|| raw.get("album"));
+    let artist_names: Vec<String> = ar
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.get("name").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let id = raw.get("id").and_then(Value::as_i64).unwrap_or(0);
+    let duration_ms = raw
+        .get("dt")
+        .or_else(|| raw.get("duration"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let duration_secs = ((duration_ms as f64) / 1000.0).round() as i64;
+    let added_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    serde_json::json!({
+        "id": format!("netease-{id}"),
+        "title": raw.get("name").and_then(Value::as_str).unwrap_or("未知"),
+        "artist": if artist_names.is_empty() { "未知".to_string() } else { artist_names.join(" / ") },
+        "album": al.and_then(|a| a.get("name")).and_then(Value::as_str).unwrap_or(""),
+        "coverUrl": al.and_then(|a| a.get("picUrl")).and_then(Value::as_str),
+        "duration": duration_secs,
+        "source": "NETEASE",
+        "page": 1,
+        "neteaseId": id,
+        "addedAt": added_at,
+        "vipOnly": fee == 1 || fee == 4 || blocked,
+    })
+}
+
+/// TS `searchSongs(keyword, limit=30, offset)`:
+/// search/get → songFromNetease 归一化 → 旧接口缺封面时用 song_detail 批量补齐。
+/// 返回 `{songs, hasMore, total}`(TS searchSongs 返回形状)。
+pub async fn search_songs(keyword: &str, limit: u32, offset: u32) -> HttpResult<Value> {
+    let payload = format!(
+        "{{\"s\":{},\"type\":\"1\",\"limit\":\"{limit}\",\"offset\":\"{offset}\"}}",
+        json_quote(keyword)
+    );
+    let json = weapi_post("/search/get", &payload).await?;
+    let result = json.get("result").cloned().unwrap_or(Value::Null);
+    let raw_songs = result.get("songs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut songs: Vec<Value> = raw_songs.iter().map(song_from_netease).collect();
+    // 旧版 search/get 不返回封面,用 song/detail 一次性补齐
+    let need_cover = songs
+        .iter()
+        .any(|s| s.get("coverUrl").map(|c| c.is_null()).unwrap_or(true));
+    if need_cover {
+        let ids: Vec<u64> = songs
+            .iter()
+            .filter(|s| s.get("coverUrl").map(|c| c.is_null()).unwrap_or(true))
+            .filter_map(|s| s.get("neteaseId").and_then(Value::as_u64))
+            .collect();
+        if !ids.is_empty() {
+            if let Ok(details) = song_detail(&ids).await {
+                use std::collections::HashMap;
+                let mut cover_map: HashMap<u64, Option<String>> = HashMap::new();
+                if let Some(list) = details.get("songs").and_then(Value::as_array) {
+                    for d in list {
+                        if let Some(id) = d.get("id").and_then(Value::as_u64) {
+                            cover_map.insert(
+                                id,
+                                d.get("al")
+                                    .or_else(|| d.get("album"))
+                                    .and_then(|a| a.get("picUrl"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                            );
+                        }
+                    }
+                }
+                for s in songs.iter_mut() {
+                    let missing = s.get("coverUrl").map(|c| c.is_null()).unwrap_or(true);
+                    if missing {
+                        if let Some(id) = s.get("neteaseId").and_then(Value::as_u64) {
+                            if let Some(Some(cover)) = cover_map.get(&id) {
+                                s["coverUrl"] = Value::String(cover.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let has_more = result.get("more").and_then(Value::as_bool).unwrap_or(false);
+    let total = result
+        .get("songCount")
+        .and_then(Value::as_i64)
+        .unwrap_or(songs.len() as i64);
+    Ok(serde_json::json!({
+        "songs": songs,
+        "hasMore": has_more,
+        "total": total,
+    }))
+}

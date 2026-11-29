@@ -128,53 +128,104 @@ pub fn api_kugou_search_playlists(args: serde_json::Value) -> Result<serde_json:
     stub("api:kugouSearchPlaylists")
 }
 
-/// 原通道 `api:neteaseArtistDetail`(P0 桩)。
+/// 原通道 `api:neteaseArtistDetail`。位置参数:args[0]=artistId(number)。
 #[tauri::command]
-pub fn api_netease_artist_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteaseArtistDetail")
+pub async fn api_netease_artist_detail(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr
+        .first()
+        .and_then(|v| v.as_u64())
+        .ok_or("api:neteaseArtistDetail 缺 artistId")?;
+    match crate::api::netease::artist_detail(id).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:neteaseArtistSongs`(P0 桩)。
+/// 原通道 `api:neteaseArtistSongs`。位置参数:args[0]=artistId。
 #[tauri::command]
-pub fn api_netease_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteaseArtistSongs")
+pub async fn api_netease_artist_songs(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr
+        .first()
+        .and_then(|v| v.as_u64())
+        .ok_or("api:neteaseArtistSongs 缺 artistId")?;
+    match crate::api::netease::artist_songs(id, 0, 0).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:neteaseFindArtist`(P0 桩)。
+/// 原通道 `api:neteaseFindArtist`(P0 桩;跨平台匹配引擎 P2 后续接入)。
 #[tauri::command]
 pub fn api_netease_find_artist(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
     stub("api:neteaseFindArtist")
 }
 
-/// 原通道 `api:neteasePersonalized`(P0 桩)。
+/// 原通道 `api:neteasePersonalized`。
 #[tauri::command]
-pub fn api_netease_personalized(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn api_netease_personalized(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("api:neteasePersonalized")
+    match crate::api::netease::personalized().await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:neteasePlaylistMeta`(P0 桩)。
+/// 原通道 `api:neteasePlaylistMeta`。位置参数:args[0]=playlistId。
 #[tauri::command]
-pub fn api_netease_playlist_meta(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteasePlaylistMeta")
+pub async fn api_netease_playlist_meta(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr
+        .first()
+        .and_then(|v| v.as_u64())
+        .ok_or("api:neteasePlaylistMeta 缺 id")?;
+    match crate::api::netease::playlist_meta(id).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:neteasePlaylistSongs`(P0 桩)。
+/// 原通道 `api:neteasePlaylistSongs`。位置参数:args[0]=playlistId。
 #[tauri::command]
-pub fn api_netease_playlist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteasePlaylistSongs")
+pub async fn api_netease_playlist_songs(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr
+        .first()
+        .and_then(|v| v.as_u64())
+        .ok_or("api:neteasePlaylistSongs 缺 id")?;
+    match crate::api::netease::playlist_songs(id).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:neteaseSearch`(P0 桩)。
+/// 原通道 `api:neteaseSearch`。位置参数:args[0]=keyword,args[1]=offset(可缺省)。
+/// 返回 ApiResponse({ok,data:{songs,hasMore,total}}),与 ipc.ts:446-452 一致。
 #[tauri::command]
-pub fn api_netease_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteaseSearch")
+pub async fn api_netease_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr
+        .first()
+        .and_then(|v| v.as_str())
+        .ok_or("api:neteaseSearch 缺 keyword")?
+        .to_string();
+    let offset = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    match crate::api::netease::search_songs(&kw, 30, offset).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// 原通道 `api:neteaseSearchArtists`(P0 桩)。
