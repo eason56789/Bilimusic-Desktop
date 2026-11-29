@@ -14,3 +14,18 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 网络与加密(五平台 API 客户端)
+reqwest = { version = "0.12", features = ["native-tls", "stream"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+aes = "0.8"
+cbc = "0.1"
+ecb = "0.1"
+# cipher 0.4 无默认 feature;encrypt_padded_vec_mut 需要 alloc + block-padding(feature 加法性,
+# 开启后同一 cipher 实例供 cbc/ecb/des 使用)
+cipher = { version = "0.4", features = ["alloc", "block-padding"] }
+des = "0.8"
+md-5 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+num-bigint = "0.4"

@@ -2,6 +2,7 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 import { MusicNote2Regular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { httpsImageUrl } from '../lib/imageUrl'
+import { bmUrl } from '../lib/mediaUrl'
 
 const useStyles = makeStyles({
   fallback: {
@@ -66,7 +67,7 @@ export function resizeCoverUrl(url: string, size: number): string {
 export function coverSrc(cover: string | null | undefined, thumbSize?: number): string | null {
   if (!cover) return null
   if (cover.startsWith('data:')) return cover
-  if (cover.startsWith('bmedia://')) return cover
+  if (cover.startsWith('bmedia://')) return bmUrl(cover)
   // 先升级成 https:代理目标仍是 http 时,CSP 之外还会让部分 CDN 走额外跳转
   const https = httpsImageUrl(cover)
   let target = thumbSize ? resizeCoverUrl(https, thumbSize) : https
@@ -74,7 +75,7 @@ export function coverSrc(cover: string | null | undefined, thumbSize?: number): 
   if (/\{size\}/i.test(target)) {
     target = target.replace(/\{size\}/gi, thumbSize ? '480' : '900')
   }
-  return `bmedia://img/?url=${encodeURIComponent(target)}`
+  return bmUrl(`bmedia://img/?url=${encodeURIComponent(target)}`)
 }
 
 export function Cover({

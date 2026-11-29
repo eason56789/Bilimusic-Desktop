@@ -11,6 +11,7 @@ import type {
   UpdateInfo
 } from '@shared/types'
 import { api } from './lib/api'
+import { bmUrl } from './lib/mediaUrl'
 import { detectChorus } from './lib/chorus'
 import { toast, toastError } from './lib/toast'
 
@@ -475,7 +476,7 @@ export const useStore = create<PlayerState>((set, get) => {
         await fallbackToOther(song, '网易云为试听片段,自动切换完整音源', resume)
         return
       }
-      el.src = prepared.url
+      el.src = bmUrl(prepared.url)
       const st = get().library?.settings
       // 按当前设置应用倍速(playbackRate)+ 音调(worklet 移调),两者互不牵动
       const semi = st?.pitchSemitones ?? 0

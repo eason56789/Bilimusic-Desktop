@@ -21,6 +21,7 @@ import {
 import { useStore } from './store'
 import type { PageKey } from './store'
 import { buildTheme } from './lib/theme'
+import { bmUrl } from './lib/mediaUrl'
 import { ToastHost } from './lib/toast'
 import { applyMotionVars, useMotionFine, useMotionHifi, useMotionLevel } from './lib/motion'
 import brandIconUrl from './assets/brand.png'
@@ -307,7 +308,7 @@ function Shell({ className }: { className?: string }) {
       {uiBgEnabled && uiBgImage && (
         <>
           <img
-            src={`bmedia://local/?path=${encodeURIComponent(uiBgImage)}`}
+            src={bmUrl(`bmedia://local/?path=${encodeURIComponent(uiBgImage)}`)}
             alt=""
             style={{
               position: 'absolute',

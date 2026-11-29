@@ -4,7 +4,11 @@
 
 mod commands;
 
+pub mod api;
+pub mod media;
+
 use commands::*;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -174,6 +178,19 @@ pub fn run() {
             window_set_fullscreen,
             window_toggle_fullscreen,
         ])
+        // bmedia:// 自定义协议(封面代理/本地文件/远程流代理)。
+        // 异步注册:handler 内部走 async(远程抓取),用 responder 回填响应。
+        .register_asynchronous_uri_scheme_protocol("bmedia", |_ctx, request, responder| {
+            tauri::async_runtime::spawn(async move {
+                responder.respond(media::protocol::handle_bmedia(request).await);
+            });
+        })
+        .setup(|app| {
+            // 音频缓存目录(app_data_dir/cache/audio),与 Electron userData 布局一致
+            let data_dir = app.path().app_data_dir()?;
+            media::cache::init(data_dir)?;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

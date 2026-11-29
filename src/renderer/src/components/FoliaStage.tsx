@@ -12,6 +12,7 @@ import { motionValue as fmMotionValue, type MotionValue } from 'framer-motion'
 import type { LyricLine } from '@shared/types'
 import { useStore, getAudioElement } from '../store'
 import { lyricPosMs } from '../lib/lyricClock'
+import { bmUrl } from '../lib/mediaUrl'
 import { findLineIndex, toFoliaLines, toFoliaTheme, type FoliaLine, type FoliaTheme } from '../lib/folia/bridge'
 import { applyCoverTheme, loadCoverColors, peekCoverColors } from '../lib/folia/coverTheme'
 import { coverSrc } from './Cover'
@@ -269,7 +270,7 @@ export function FoliaStage({ lines, theme, styleId }: FoliaStageProps): JSX.Elem
             paused={!playing}
             latentBackground={latentBackground}
             customBgEnabled={customBgEnabled}
-            customBgImage={customBgImage ? `bmedia://local/?path=${encodeURIComponent(customBgImage)}` : null}
+            customBgImage={customBgImage ? bmUrl(`bmedia://local/?path=${encodeURIComponent(customBgImage)}`) : null}
             customBgDim={customBgDim}
             customBgBlur={customBgBlur}
             songTitle={current?.title ?? null}

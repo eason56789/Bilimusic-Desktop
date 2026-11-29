@@ -26,6 +26,7 @@ import {
 } from '@fluentui/react-components'
 import { DeleteRegular, ColorRegular, InfoRegular, SettingsRegular, ArrowClockwiseRegular, SaveRegular, SearchRegular, ChevronDownRegular, ChevronUpRegular } from '@fluentui/react-icons'
 import { api } from '../lib/api'
+import { bmUrl } from '../lib/mediaUrl'
 import { useStore, applyEqSettings, EQ_FREQS } from '../store'
 import { ACCENTS } from '../lib/theme'
 import { BiliLoginDialog, NeteaseLoginDialog, KugouLoginDialog, QishuiLoginDialog } from '../components/LoginDialogs'
@@ -316,7 +317,7 @@ export function SettingsPage() {  const styles = useStyles()
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             {img ? (
               <img
-                src={`bmedia://local/?path=${encodeURIComponent(img)}`}
+                src={bmUrl(`bmedia://local/?path=${encodeURIComponent(img)}`)}
                 alt=""
                 style={{ width: 56, height: 32, objectFit: 'cover', borderRadius: 4 }}
               />

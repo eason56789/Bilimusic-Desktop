@@ -54,6 +54,7 @@ import type { Song } from '@shared/types'
 import { useStore, getAudioElement } from '../store'
 import { lyricPosMs, lyricSeekSec } from '../lib/lyricClock'
 import { api } from '../lib/api'
+import { bmUrl } from '../lib/mediaUrl'
 import { toastSuccess, toastError } from '../lib/toast'
 import { Cover } from './Cover'
 import { NiceSlider } from './NiceSlider'
@@ -465,7 +466,7 @@ export function NowPlaying() {
           {current?.coverUrl ? (
             <img
               className={styles.bgImg}
-              src={`bmedia://img/?url=${encodeURIComponent(current.coverUrl.startsWith('//') ? `https:${current.coverUrl}` : current.coverUrl)}`}
+              src={bmUrl(`bmedia://img/?url=${encodeURIComponent(current.coverUrl.startsWith('//') ? `https:${current.coverUrl}` : current.coverUrl)}`)}
               alt=""
               crossOrigin="anonymous"
             />

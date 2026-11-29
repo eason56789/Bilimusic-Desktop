@@ -13,11 +13,13 @@
 - [d] debug 构建加载 devUrl(5173)，需 vite dev server 同跑（tauri 标准行为；release 用 frontendDist）
 
 ## P1 播放链路
-- [ ] `bmedia://img/` 封面代理（CDN 白名单 + Referer + https→http 回退）
-- [ ] `bmedia://local/` 本地文件（路径白名单 + Range 含 `bytes=-N` 后缀区间）
-- [ ] `bmedia://proxy/` 远程流代理（Range 透传）
+- [x] `bmedia://img/` 封面代理（CDN 白名单 + Referer + https→http 回退）— Rust 实测 200,封面端到端渲染
+- [x] `bmedia://local/` 本地文件（路径白名单 + Range 含 `bytes=-N` 后缀区间）— 16 项单测含端到端
+- [x] `bmedia://proxy/` 远程流代理（Range 透传）
+- [x] 渲染层 URL 形态适配（bmUrl helper:Tauri→http://bmedia.localhost,Electron 保持 bmedia://;6 处接入点）+ CSP 放行
+- [x] 网易云加密内核（weapi/eapi/linuxapi 对拍字节级一致 + 真机 search/getSongUrl 通过）
+- [~] audio:prepare — NETEASE 编排接线中（加密与取 URL 已通,prepare 命令待接）
 - [ ] audio:prepare — BILIBILI（DASH fnval 80→16→html5、30280>30232>30216、缓存下载+进度、失败回退 proxy）
-- [ ] audio:prepare — NETEASE（eapi url/v1、音质设置、URL 缓存 TTL 10min、试听标记）
 - [ ] audio:prepare — QQMUSIC（vkey、TTL 8min）
 - [ ] audio:prepare — KUGOU（getSongInfo.php、TTL 8min）
 - [ ] audio:prepare — QISHUI（直链 + Referer 代理）
