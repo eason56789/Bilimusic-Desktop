@@ -1,0 +1,1166 @@
+//! BiliMusic Tauri 2 桥接命令层(P0 脚手架)。
+//!
+//! 命令命名:`.w/tauri-contract.md` 中 139 个 Electron channel 一一对应为 snake_case 命令
+//! (如 `api:biliSearch` → `api_bili_search`),由渲染层 `tinvoke(cmd, positional)` 统一调用。
+//!
+//! 参数约定:所有命令统一接收 `args: serde_json::Value`,恒为**位置参数数组**(对应
+//! ipcRenderer.invoke 的第 2..n 个参数,按原顺序);需要 `AppHandle` 的命令由 Tauri 注入,
+//! 渲染层仍只传 `{ args: positional }`。未取到的参数在实现阶段按需 `serde_json::from_value` 解析。
+//!
+//! P0 行为:除标注"P0 实装"的 12 个命令外,其余一律返回
+//! `Err("P0 stub: <原 Electron channel> 未实现")`,不 panic(消息保留原 channel 名便于 grep)。
+//!
+//! 安全红线:绝不写 library.json;不创建托盘/悬浮窗/登录窗;不发任何网络请求。
+
+use tauri::Manager;
+
+/// P0 未实装命令的统一桩:返回 Err,消息使用原 Electron channel 名,便于与渲染层日志对齐。
+fn stub(channel: &str) -> Result<serde_json::Value, String> {
+    Err(format!("P0 stub: {} 未实现", channel))
+}
+
+/// 获取主窗口(tauri.conf.json 中 label 为 "main" 的窗口)。
+fn main_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    app.get_webview_window("main")
+        .ok_or_else(|| "main 窗口未找到".to_string())
+}
+
+
+// ============================== api (34 个) ==============================
+
+/// 原通道 `api:artistDetail`(P0 桩)。
+#[tauri::command]
+pub fn api_artist_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:artistDetail")
+}
+
+/// 原通道 `api:artistSongs`(P0 桩)。
+#[tauri::command]
+pub fn api_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:artistSongs")
+}
+
+/// 原通道 `api:biliSearch`(P0 桩)。
+#[tauri::command]
+pub fn api_bili_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:biliSearch")
+}
+
+/// 原通道 `api:biliSuggest`(P0 桩)。
+#[tauri::command]
+pub fn api_bili_suggest(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:biliSuggest")
+}
+
+/// 原通道 `api:chartCatalog`(P0 桩)。
+#[tauri::command]
+pub fn api_chart_catalog(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:chartCatalog")
+}
+
+/// 原通道 `api:chartSongs`(P0 桩)。
+#[tauri::command]
+pub fn api_chart_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:chartSongs")
+}
+
+/// 原通道 `api:comments`(P0 桩)。
+#[tauri::command]
+pub fn api_comments(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:comments")
+}
+
+/// P0 实装(原通道 `api:desktopSources`):返回桌面采集源占位列表。
+#[tauri::command]
+pub fn api_desktop_sources(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    Ok(serde_json::json!([
+        { "id": "loopback", "name": "系统声音" }
+    ]))
+}
+
+/// 原通道 `api:findArtist`(P0 桩)。
+#[tauri::command]
+pub fn api_find_artist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:findArtist")
+}
+
+/// 原通道 `api:getRecognizeToken`(P0 桩)。
+#[tauri::command]
+pub fn api_get_recognize_token(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:getRecognizeToken")
+}
+
+/// 原通道 `api:kugouArtistSongs`(P0 桩)。
+#[tauri::command]
+pub fn api_kugou_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:kugouArtistSongs")
+}
+
+/// 原通道 `api:kugouSearch`(P0 桩)。
+#[tauri::command]
+pub fn api_kugou_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:kugouSearch")
+}
+
+/// 原通道 `api:kugouSearchArtists`(P0 桩)。
+#[tauri::command]
+pub fn api_kugou_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:kugouSearchArtists")
+}
+
+/// 原通道 `api:kugouSearchPlaylists`(P0 桩)。
+#[tauri::command]
+pub fn api_kugou_search_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:kugouSearchPlaylists")
+}
+
+/// 原通道 `api:neteaseArtistDetail`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_artist_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteaseArtistDetail")
+}
+
+/// 原通道 `api:neteaseArtistSongs`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteaseArtistSongs")
+}
+
+/// 原通道 `api:neteaseFindArtist`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_find_artist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteaseFindArtist")
+}
+
+/// 原通道 `api:neteasePersonalized`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_personalized(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteasePersonalized")
+}
+
+/// 原通道 `api:neteasePlaylistMeta`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_playlist_meta(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteasePlaylistMeta")
+}
+
+/// 原通道 `api:neteasePlaylistSongs`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_playlist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteasePlaylistSongs")
+}
+
+/// 原通道 `api:neteaseSearch`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteaseSearch")
+}
+
+/// 原通道 `api:neteaseSearchArtists`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteaseSearchArtists")
+}
+
+/// 原通道 `api:neteaseSearchPlaylists`(P0 桩)。
+#[tauri::command]
+pub fn api_netease_search_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:neteaseSearchPlaylists")
+}
+
+/// 原通道 `api:qqArtistSongs`(P0 桩)。
+#[tauri::command]
+pub fn api_qq_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:qqArtistSongs")
+}
+
+/// 原通道 `api:qqSearch`(P0 桩)。
+#[tauri::command]
+pub fn api_qq_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:qqSearch")
+}
+
+/// 原通道 `api:qqSearchArtists`(P0 桩)。
+#[tauri::command]
+pub fn api_qq_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:qqSearchArtists")
+}
+
+/// 原通道 `api:qqSearchPlaylists`(P0 桩)。
+#[tauri::command]
+pub fn api_qq_search_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:qqSearchPlaylists")
+}
+
+/// 原通道 `api:recognizeAudio`(P0 桩)。
+#[tauri::command]
+pub fn api_recognize_audio(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:recognizeAudio")
+}
+
+/// 原通道 `api:setRecognizeToken`(P0 桩)。
+#[tauri::command]
+pub fn api_set_recognize_token(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:setRecognizeToken")
+}
+
+/// 原通道 `api:songClimax`(P0 桩)。
+#[tauri::command]
+pub fn api_song_climax(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:songClimax")
+}
+
+/// 原通道 `api:songDetail`(P0 桩)。
+#[tauri::command]
+pub fn api_song_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:songDetail")
+}
+
+/// 原通道 `api:songHot`(P0 桩)。
+#[tauri::command]
+pub fn api_song_hot(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:songHot")
+}
+
+/// 原通道 `api:songWiki`(P0 桩)。
+#[tauri::command]
+pub fn api_song_wiki(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:songWiki")
+}
+
+/// 原通道 `api:sourcePlaylistSongs`(P0 桩)。
+#[tauri::command]
+pub fn api_source_playlist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("api:sourcePlaylistSongs")
+}
+
+
+// ============================== app (13 个) ==============================
+
+/// 原通道 `app:backupCreate`(P0 桩)。
+#[tauri::command]
+pub fn app_backup_create(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:backupCreate")
+}
+
+/// 原通道 `app:checkUpdate`(P0 桩)。
+#[tauri::command]
+pub fn app_check_update(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:checkUpdate")
+}
+
+/// 原通道 `app:clearCache`(P0 桩)。
+#[tauri::command]
+pub fn app_clear_cache(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:clearCache")
+}
+
+/// P0 实装(原通道 `app:copy`):no-op 返回 true(剪贴板 P4 再接)。
+#[tauri::command]
+pub fn app_copy(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    Ok(serde_json::json!(true))
+}
+
+/// 原通道 `app:factoryReset`(P0 桩)。
+#[tauri::command]
+pub fn app_factory_reset(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:factoryReset")
+}
+
+/// 原通道 `app:openCacheDir`(P0 桩)。
+#[tauri::command]
+pub fn app_open_cache_dir(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:openCacheDir")
+}
+
+/// P0 实装(原通道 `app:openExternal`):仅允许 http/https,用 `cmd /C start "" <url>` 打开。
+#[tauri::command]
+pub fn app_open_external(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let url = args
+        .get(0)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "app:openExternal 需要 url 参数".to_string())?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("app:openExternal 仅允许 http/https URL: {}", url));
+    }
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    Ok(serde_json::json!(true))
+}
+
+/// 原通道 `app:pickLocalAudio`(P0 桩)。
+#[tauri::command]
+pub fn app_pick_local_audio(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:pickLocalAudio")
+}
+
+/// 原通道 `app:pickLyricFile`(P0 桩)。
+#[tauri::command]
+pub fn app_pick_lyric_file(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:pickLyricFile")
+}
+
+/// 原通道 `app:relaunch`(P0 桩)。
+#[tauri::command]
+pub fn app_relaunch(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:relaunch")
+}
+
+/// 原通道 `app:restoreBackup`(P0 桩)。
+#[tauri::command]
+pub fn app_restore_backup(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("app:restoreBackup")
+}
+
+/// P0 实装(原通道 `app:setWindowEffect`):no-op 返回 true(窗口材质 vibrancy P4 再接)。
+#[tauri::command]
+pub fn app_set_window_effect(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    Ok(serde_json::json!(true))
+}
+
+/// P0 实装(原通道 `app:version`):版本信息。electron 字段名保留以兼容渲染层,值改 tauri。
+#[tauri::command]
+pub fn app_version(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    Ok(serde_json::json!({
+        "version": "2.0.0-alpha.0",
+        "electron": "tauri",
+        "platform": "windows"
+    }))
+}
+
+
+// ============================== audio (1 个) ==============================
+
+/// 原通道 `audio:prepare`(P0 桩)。
+#[tauri::command]
+pub fn audio_prepare(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("audio:prepare")
+}
+
+
+// ============================== auth (15 个) ==============================
+
+/// 原通道 `auth:biliCookieLogin`(P0 桩)。
+#[tauri::command]
+pub fn auth_bili_cookie_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:biliCookieLogin")
+}
+
+/// 原通道 `auth:biliLogout`(P0 桩)。
+#[tauri::command]
+pub fn auth_bili_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:biliLogout")
+}
+
+/// 原通道 `auth:biliQRStart`(P0 桩)。
+#[tauri::command]
+pub fn auth_bili_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:biliQRStart")
+}
+
+/// 原通道 `auth:biliQRPoll`(P0 桩)。
+#[tauri::command]
+pub fn auth_bili_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:biliQRPoll")
+}
+
+/// 原通道 `auth:biliWebLogin`(P0 桩)。
+#[tauri::command]
+pub fn auth_bili_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:biliWebLogin")
+}
+
+/// 原通道 `auth:kgLogout`(P0 桩)。
+#[tauri::command]
+pub fn auth_kg_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:kgLogout")
+}
+
+/// 原通道 `auth:kgQRPoll`(P0 桩)。
+#[tauri::command]
+pub fn auth_kg_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:kgQRPoll")
+}
+
+/// 原通道 `auth:kgQRStart`(P0 桩)。
+#[tauri::command]
+pub fn auth_kg_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:kgQRStart")
+}
+
+/// 原通道 `auth:neCaptcha`(P0 桩)。
+#[tauri::command]
+pub fn auth_ne_captcha(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:neCaptcha")
+}
+
+/// 原通道 `auth:neLoginCaptcha`(P0 桩)。
+#[tauri::command]
+pub fn auth_ne_login_captcha(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:neLoginCaptcha")
+}
+
+/// 原通道 `auth:neLoginPassword`(P0 桩)。
+#[tauri::command]
+pub fn auth_ne_login_password(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:neLoginPassword")
+}
+
+/// 原通道 `auth:neLogout`(P0 桩)。
+#[tauri::command]
+pub fn auth_ne_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:neLogout")
+}
+
+/// 原通道 `auth:neQRStart`(P0 桩)。
+#[tauri::command]
+pub fn auth_ne_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:neQRStart")
+}
+
+/// 原通道 `auth:neQRPoll`(P0 桩)。
+#[tauri::command]
+pub fn auth_ne_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:neQRPoll")
+}
+
+/// 原通道 `auth:neWebLogin`(P0 桩)。
+#[tauri::command]
+pub fn auth_ne_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:neWebLogin")
+}
+
+/// 原通道 `auth:qqLogout`(P0 桩)。
+#[tauri::command]
+pub fn auth_qq_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:qqLogout")
+}
+
+/// 原通道 `auth:qqWebLogin`(P0 桩)。
+#[tauri::command]
+pub fn auth_qq_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("auth:qqWebLogin")
+}
+
+
+// ============================== bili (5 个) ==============================
+
+/// 原通道 `bili:favPage`(P0 桩)。
+#[tauri::command]
+pub fn bili_fav_page(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("bili:favPage")
+}
+
+/// 原通道 `bili:favFolders`(P0 桩)。
+#[tauri::command]
+pub fn bili_fav_folders(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("bili:favFolders")
+}
+
+/// 原通道 `bili:historyPage`(P0 桩)。
+#[tauri::command]
+pub fn bili_history_page(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("bili:historyPage")
+}
+
+/// 原通道 `bili:importFav`(P0 桩)。
+#[tauri::command]
+pub fn bili_import_fav(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("bili:importFav")
+}
+
+/// 原通道 `bili:importHistory`(P0 桩)。
+#[tauri::command]
+pub fn bili_import_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("bili:importHistory")
+}
+
+/// 原通道 `bili:reportWatch`(P0 桩)。
+#[tauri::command]
+pub fn bili_report_watch(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("bili:reportWatch")
+}
+
+
+// ============================== disguise (3 个) ==============================
+
+/// 原通道 `disguise:create`(P0 桩)。
+#[tauri::command]
+pub fn disguise_create(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("disguise:create")
+}
+
+/// 原通道 `disguise:icon`(P0 桩)。
+#[tauri::command]
+pub fn disguise_icon(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("disguise:icon")
+}
+
+/// 原通道 `disguise:presets`(P0 桩)。
+#[tauri::command]
+pub fn disguise_presets(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("disguise:presets")
+}
+
+
+// ============================== download (7 个) ==============================
+
+/// 原通道 `download:add`(P0 桩)。
+#[tauri::command]
+pub fn download_add(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("download:add")
+}
+
+/// 原通道 `download:cancel`(P0 桩)。
+#[tauri::command]
+pub fn download_cancel(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("download:cancel")
+}
+
+/// 原通道 `download:chooseDir`(P0 桩)。
+#[tauri::command]
+pub fn download_choose_dir(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("download:chooseDir")
+}
+
+/// 原通道 `download:clear`(P0 桩)。
+#[tauri::command]
+pub fn download_clear(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("download:clear")
+}
+
+/// 原通道 `download:openDir`(P0 桩)。
+#[tauri::command]
+pub fn download_open_dir(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("download:openDir")
+}
+
+/// 原通道 `download:openFile`(P0 桩)。
+#[tauri::command]
+pub fn download_open_file(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("download:openFile")
+}
+
+/// 原通道 `download:removeRecord`(P0 桩)。
+#[tauri::command]
+pub fn download_remove_record(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("download:removeRecord")
+}
+
+
+// ============================== float (11 个) ==============================
+
+/// 原通道 `float:control`(P0 桩)。
+#[tauri::command]
+pub fn float_control(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:control")
+}
+
+/// 原通道 `float:fitWidth`(P0 桩)。
+#[tauri::command]
+pub fn float_fit_width(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:fitWidth")
+}
+
+/// 原通道 `float:menuClose`(P0 桩)。
+#[tauri::command]
+pub fn float_menu_close(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:menuClose")
+}
+
+/// 原通道 `float:menuGet`(P0 桩)。
+#[tauri::command]
+pub fn float_menu_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:menuGet")
+}
+
+/// 原通道 `float:menuOpen`(P0 桩)。
+#[tauri::command]
+pub fn float_menu_open(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:menuOpen")
+}
+
+/// 原通道 `float:menuSet`(P0 桩)。
+#[tauri::command]
+pub fn float_menu_set(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:menuSet")
+}
+
+/// 原通道 `float:openMain`(P0 桩)。
+#[tauri::command]
+pub fn float_open_main(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:openMain")
+}
+
+/// 原通道 `float:resetBounds`(P0 桩)。
+#[tauri::command]
+pub fn float_reset_bounds(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:resetBounds")
+}
+
+/// 原通道 `float:setBounds`(P0 桩)。
+#[tauri::command]
+pub fn float_set_bounds(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:setBounds")
+}
+
+/// 原通道 `float:show`(P0 桩)。
+#[tauri::command]
+pub fn float_show(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:show")
+}
+
+/// 原通道 `float:state`(P0 桩)。
+#[tauri::command]
+pub fn float_state(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("float:state")
+}
+
+
+// ============================== kugou (2 个) ==============================
+
+/// 原通道 `kugou:importPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn kugou_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("kugou:importPlaylist")
+}
+
+/// 原通道 `kugou:userPlaylists`(P0 桩)。
+#[tauri::command]
+pub fn kugou_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("kugou:userPlaylists")
+}
+
+
+// ============================== library (20 个) ==============================
+
+/// 原通道 `library:addListenTime`(P0 桩)。
+#[tauri::command]
+pub fn library_add_listen_time(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:addListenTime")
+}
+
+/// 原通道 `library:addRecent`(P0 桩)。
+#[tauri::command]
+pub fn library_add_recent(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:addRecent")
+}
+
+/// 原通道 `library:addSearchHistory`(P0 桩)。
+#[tauri::command]
+pub fn library_add_search_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:addSearchHistory")
+}
+
+/// 原通道 `library:addSong`(P0 桩)。
+#[tauri::command]
+pub fn library_add_song(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:addSong")
+}
+
+/// 原通道 `library:addToPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn library_add_to_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:addToPlaylist")
+}
+
+/// 原通道 `library:clearRecent`(P0 桩)。
+#[tauri::command]
+pub fn library_clear_recent(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:clearRecent")
+}
+
+/// 原通道 `library:clearSearchHistory`(P0 桩)。
+#[tauri::command]
+pub fn library_clear_search_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:clearSearchHistory")
+}
+
+/// 原通道 `library:createPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn library_create_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:createPlaylist")
+}
+
+/// 原通道 `library:dedupeFavorites`(P0 桩)。
+#[tauri::command]
+pub fn library_dedupe_favorites(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:dedupeFavorites")
+}
+
+/// 原通道 `library:deletePlaylist`(P0 桩)。
+#[tauri::command]
+pub fn library_delete_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:deletePlaylist")
+}
+
+/// P0 实装(原通道 `library:get`):只读 app_data_dir/library.json;缺失时返回契约约定的
+/// 兜底 JSON。红线:存在即原样返回,绝不写回/迁移/改写,防止损坏真实用户数据。
+#[tauri::command]
+pub fn library_get(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let _ = args;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("library:get 解析应用数据目录失败: {}", e))?;
+    let path = dir.join("library.json");
+    match std::fs::read_to_string(&path) {
+        Ok(content) => serde_json::from_str(&content)
+            .map_err(|e| format!("library:get 解析 library.json 失败: {}", e)),
+        Err(_) => Ok(serde_json::json!({
+            "songs": {},
+            "playlists": {},
+            "recentPlays": [],
+            "searchHistory": [],
+            "downloads": [],
+            "downloadedIds": [],
+            "settings": {},
+            "favoriteIds": [],
+            "lyricOffsets": {},
+            "listenStats": { "totalMs": 0, "todayMs": 0, "date": "" }
+        })),
+    }
+}
+
+/// 原通道 `library:getFavorites`(P0 桩)。
+#[tauri::command]
+pub fn library_get_favorites(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:getFavorites")
+}
+
+/// 原通道 `library:importSourcePlaylist`(P0 桩)。
+#[tauri::command]
+pub fn library_import_source_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:importSourcePlaylist")
+}
+
+/// 原通道 `library:removeFromPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn library_remove_from_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:removeFromPlaylist")
+}
+
+/// 原通道 `library:removeSearchHistory`(P0 桩)。
+#[tauri::command]
+pub fn library_remove_search_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:removeSearchHistory")
+}
+
+/// 原通道 `library:resetSettings`(P0 桩)。
+#[tauri::command]
+pub fn library_reset_settings(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:resetSettings")
+}
+
+/// 原通道 `library:setSetting`(P0 桩)。
+#[tauri::command]
+pub fn library_set_setting(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:setSetting")
+}
+
+/// 原通道 `library:syncPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn library_sync_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:syncPlaylist")
+}
+
+/// 原通道 `library:toggleFavorite`(P0 桩)。
+#[tauri::command]
+pub fn library_toggle_favorite(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:toggleFavorite")
+}
+
+/// 原通道 `library:updatePlaylist`(P0 桩)。
+#[tauri::command]
+pub fn library_update_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("library:updatePlaylist")
+}
+
+
+// ============================== lyrics (2 个) ==============================
+
+/// 原通道 `lyrics:get`(P0 桩)。
+#[tauri::command]
+pub fn lyrics_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("lyrics:get")
+}
+
+/// 原通道 `lyrics:setSongOffset`(P0 桩)。
+#[tauri::command]
+pub fn lyrics_set_song_offset(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("lyrics:setSongOffset")
+}
+
+
+// ============================== netease (3 个) ==============================
+
+/// 原通道 `netease:importPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn netease_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("netease:importPlaylist")
+}
+
+/// 原通道 `netease:scrobble`(P0 桩)。
+#[tauri::command]
+pub fn netease_scrobble(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("netease:scrobble")
+}
+
+/// 原通道 `netease:userPlaylists`(P0 桩)。
+#[tauri::command]
+pub fn netease_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("netease:userPlaylists")
+}
+
+/// 原通道 `netease:playRecord`(P0 桩)。
+#[tauri::command]
+pub fn netease_play_record(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("netease:playRecord")
+}
+
+
+// ============================== pages (1 个) ==============================
+
+/// 原通道 `pages:get`(P0 桩)。
+#[tauri::command]
+pub fn pages_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("pages:get")
+}
+
+
+// ============================== playback (1 个) ==============================
+
+/// 原通道 `playback:saveResume`(P0 桩)。
+#[tauri::command]
+pub fn playback_save_resume(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("playback:saveResume")
+}
+
+
+// ============================== playlist (1 个) ==============================
+
+/// 原通道 `playlist:importByLink`(P0 桩)。
+#[tauri::command]
+pub fn playlist_import_by_link(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("playlist:importByLink")
+}
+
+
+// ============================== qishui (7 个) ==============================
+
+/// 原通道 `qishui:account`(P0 桩)。
+#[tauri::command]
+pub fn qishui_account(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qishui:account")
+}
+
+/// 原通道 `qishui:importPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn qishui_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qishui:importPlaylist")
+}
+
+/// 原通道 `qishui:logout`(P0 桩)。
+#[tauri::command]
+pub fn qishui_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qishui:logout")
+}
+
+/// 原通道 `qishui:playlistTracks`(P0 桩)。
+#[tauri::command]
+pub fn qishui_playlist_tracks(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qishui:playlistTracks")
+}
+
+/// 原通道 `qishui:request`(P0 桩)。
+#[tauri::command]
+pub fn qishui_request(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qishui:request")
+}
+
+/// 原通道 `qishui:search`(P0 桩)。
+#[tauri::command]
+pub fn qishui_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qishui:search")
+}
+
+/// 原通道 `qishui:userPlaylists`(P0 桩)。
+#[tauri::command]
+pub fn qishui_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qishui:userPlaylists")
+}
+
+
+// ============================== qq (4 个) ==============================
+
+/// 原通道 `qq:importPlaylist`(P0 桩)。
+#[tauri::command]
+pub fn qq_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qq:importPlaylist")
+}
+
+/// 原通道 `qq:recentPlay`(P0 桩)。
+#[tauri::command]
+pub fn qq_recent_play(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qq:recentPlay")
+}
+
+/// 原通道 `qq:reportRecently`(P0 桩)。
+#[tauri::command]
+pub fn qq_report_recently(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qq:reportRecently")
+}
+
+/// 原通道 `qq:userPlaylists`(P0 桩)。
+#[tauri::command]
+pub fn qq_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("qq:userPlaylists")
+}
+
+
+// ============================== search (1 个) ==============================
+
+/// 原通道 `search:suggest`(P0 桩)。
+#[tauri::command]
+pub fn search_suggest(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("search:suggest")
+}
+
+
+// ============================== settings (1 个) ==============================
+
+/// 原通道 `settings:pickImage`(P0 桩)。
+#[tauri::command]
+pub fn settings_pick_image(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("settings:pickImage")
+}
+
+
+// ============================== window (7 个) ==============================
+
+/// P0 实装(原通道 `window:close`):直接关闭 main 窗口(close-ask 状态机 P4 再接)。
+#[tauri::command]
+pub fn window_close(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let _ = args;
+    let win = main_window(&app)?;
+    win.close().map_err(|e| e.to_string())?;
+    Ok(serde_json::Value::Null)
+}
+
+/// 原通道 `window:closeDecide`(P0 桩)。
+#[tauri::command]
+pub fn window_close_decide(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let _ = args;
+    stub("window:closeDecide")
+}
+
+/// P0 实装(原通道 `window:isFullscreen`):返回 main 窗口全屏状态。
+#[tauri::command]
+pub fn window_is_fullscreen(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let _ = args;
+    let win = main_window(&app)?;
+    let fullscreen = win.is_fullscreen().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!(fullscreen))
+}
+
+/// P0 实装(原通道 `window:maximizeToggle`):最大化/还原 main 窗口,返回切换后的状态。
+#[tauri::command]
+pub fn window_maximize_toggle(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let _ = args;
+    let win = main_window(&app)?;
+    let maximized = win.is_maximized().map_err(|e| e.to_string())?;
+    if maximized {
+        win.unmaximize().map_err(|e| e.to_string())?;
+    } else {
+        win.maximize().map_err(|e| e.to_string())?;
+    }
+    Ok(serde_json::json!(!maximized))
+}
+
+/// P0 实装(原通道 `window:minimize`):最小化 main 窗口。
+#[tauri::command]
+pub fn window_minimize(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let _ = args;
+    let win = main_window(&app)?;
+    win.minimize().map_err(|e| e.to_string())?;
+    Ok(serde_json::Value::Null)
+}
+
+/// P0 实装(原通道 `window:setFullscreen`):按 args[0] 的 bool 设置 main 窗口全屏。
+#[tauri::command]
+pub fn window_set_fullscreen(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let flag = args
+        .get(0)
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| "window:setFullscreen 需要 bool 参数".to_string())?;
+    let win = main_window(&app)?;
+    win.set_fullscreen(flag).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!(flag))
+}
+
+/// P0 实装(原通道 `window:toggleFullscreen`):切换 main 窗口全屏,返回切换后的状态。
+#[tauri::command]
+pub fn window_toggle_fullscreen(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let _ = args;
+    let win = main_window(&app)?;
+    let current = win.is_fullscreen().map_err(|e| e.to_string())?;
+    win.set_fullscreen(!current).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!(!current))
+}
+

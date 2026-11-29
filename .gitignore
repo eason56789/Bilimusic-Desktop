@@ -16,3 +16,6 @@ Thumbs.db
 .zcode/
 release2/
 .video_agent/
+
+# Tauri/Rust 构建产物
+src-tauri/target/

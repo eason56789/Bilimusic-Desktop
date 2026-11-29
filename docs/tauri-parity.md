@@ -1,0 +1,100 @@
+# Tauri 2 重构 — 功能对照清单（Electron → Rust）
+
+> 唯一契约：`src/shared/types.ts` 的 `DesktopApi`（~160 方法）。渲染层经 `window.api` 桥接，接口形状不变。
+> 状态图例：[ ] 未开始 · [~] 进行中 · [x] 已移植并实测验证 · [d] 已知差异（附说明）
+
+## P0 骨架
+- [x] tauri 分支 scaffold（vite + src-tauri，渲染层 UI 完整渲染，CDP 实测）
+- [x] `window.api` Tauri 桥（153 方法全量映射；事件 10 个 listen；send 型 11 个；typecheck 零错误）
+- [x] 主窗（无边框 1280×860 min 960×640、拖拽区 data-tauri-drag-region、窗口按钮命令实作）
+- [x] library.json 只读直读（serde Value 透传，107 项设置/10 歌单/200 最近播放实测）
+- [d] 调试口：additionalBrowserArgs 带 --remote-debugging-port=9231（wry 忽略环境变量，配置化；**P5 发版前改为 dev-only**）
+- [d] 主题：nativeTheme.themeSource 未接（Tauri set_theme，P4）；windowEffect no-op（vibrancy P4）
+- [d] debug 构建加载 devUrl(5173)，需 vite dev server 同跑（tauri 标准行为；release 用 frontendDist）
+
+## P1 播放链路
+- [ ] `bmedia://img/` 封面代理（CDN 白名单 + Referer + https→http 回退）
+- [ ] `bmedia://local/` 本地文件（路径白名单 + Range 含 `bytes=-N` 后缀区间）
+- [ ] `bmedia://proxy/` 远程流代理（Range 透传）
+- [ ] audio:prepare — BILIBILI（DASH fnval 80→16→html5、30280>30232>30216、缓存下载+进度、失败回退 proxy）
+- [ ] audio:prepare — NETEASE（eapi url/v1、音质设置、URL 缓存 TTL 10min、试听标记）
+- [ ] audio:prepare — QQMUSIC（vkey、TTL 8min）
+- [ ] audio:prepare — KUGOU（getSongInfo.php、TTL 8min）
+- [ ] audio:prepare — QISHUI（直链 + Referer 代理）
+- [ ] audio:prepare — LOCAL（注册白名单）
+- [ ] 音频缓存 512MB LRU（mtime 淘汰、占用文件容忍）+ app:clearCache
+- [ ] prepare 抢占（新歌取消旧下载 AbortController）+ audio:progress 事件
+- [ ] 渲染层 Web Audio（EQ/变调 worklet/频谱）在 WebView2 实测
+- [ ] mediaSession（SMTC）实测
+
+## P2 内容面
+- [ ] api:biliSearch / biliSuggest（WBI 签名 + -403/-352 重试 + buvid 引导）
+- [ ] api:neteaseSearch(+Playlists/Artists) / neteaseFindArtist / neteaseArtistSongs
+- [ ] api:qqSearch(+Playlists/Artists) / qqArtistSongs（musicu.fcg）
+- [ ] api:kugouSearch(+Playlists/Artists) / kugouArtistSongs
+- [ ] api:findArtist / artistDetail / artistSongs（跨平台统一）
+- [ ] api:neteasePlaylistSongs/Meta/ArtistDetail/Personalized
+- [ ] api:sourcePlaylistSongs（QQ/酷狗歌单预览）
+- [ ] api:songClimax（酷狗高潮）/ songHot / chartCatalog / chartSongs（30min TTL）
+- [ ] api:songDetail / songWiki（4 匿名接口）
+- [ ] api:comments（聚合 bili+ne+qq）
+- [ ] api:pages:get（B站分P）
+- [ ] search:suggest（联合）
+- [ ] lyrics:get — LRC/YRC 解析（含行 JSON YRC）+ 歌词健全性
+- [ ] lyrics:get — QQ QRC（hex→3DES-ECB 自研位序→zlib inflate）
+- [ ] lyrics:get — B站 AI 字幕（playurl subtitle）
+- [ ] lyrics:get — 汽水歌词
+- [ ] lyrics:setSongOffset / 跨平台歌词匹配（ipc.ts 评分）
+
+## P3 曲库/导入/登录
+- [ ] library:* 全部 19 个命令（含 setSetting 白名单与副作用、resetSettings 分区、pruneSongs）
+- [ ] library.json secrets：safeStorage → keyring(Windows 凭据管理器) + 旧 enc: DPAPI 迁移
+- [ ] app:backupCreate / appRestoreBackup（tar→zip crate + 回滚 + relaunch）
+- [ ] bili:favFolders/favPage/historyPage/importFav/importHistory
+- [ ] netease:userPlaylists/importPlaylist/scrobble/playRecord
+- [ ] qq:userPlaylists/importPlaylist/reportRecently/recentPlay
+- [ ] kugou:userPlaylists/importPlaylist（云歌单 Rs 签名 + 安卓分享端点 Bs 签名）
+- [ ] qishui:全部 7 命令（Rust 重实现 npm 包，逐端点对拍）
+- [ ] playlist:importByLink（短链跟随）
+- [ ] library:syncPlaylist
+- [ ] auth B站：QRStart/QRPoll/WebLogin(窗口)/CookieLogin/Logout
+- [ ] auth 网易：QRStart/QRPoll/WebLogin/风控验证窗(UA 伪装)/手机验证码/密码登录/Logout
+- [ ] auth QQ：WebLogin(QQ+微信 OAuth 窗口)/ptlogin QR 链(raw 重定向 cookie jar)/Logout
+- [ ] auth 酷狗：QRStart/QRPoll(Bs md5 签名)/Logout + 设备 mid 管理
+- [ ] 登录窗 cookie 采集（webview2-com CookieManager，HttpOnly 等价 session.getCookies）
+- [ ] 登出清除站点数据
+
+## P4 窗口/系统集成
+- [ ] 悬浮歌词窗（transparent/alwaysOnTop floating/skipTaskbar/无边框 + 120ms 光标轮询 + 锁定热区 + set_ignore_cursor_events + 边界夹取 + fitWidth + bounds v2 迁移）
+- [ ] 悬浮设置菜单窗（300×352 + 1200ms 离开自动关）+ float:menu* 事件组
+- [ ] float:show/state/control/openMain/setBounds/fitWidth/resetBounds
+- [ ] 托盘（首 hide 时创建、菜单、click 唤回）
+- [ ] close-behavior 状态机（quit/tray/ask + window:closeAsk/closeDecide）
+- [ ] window:minimize/maximizeToggle/close/toggleFullscreen/isFullscreen/setFullscreen
+- [ ] Mica/Acrylic（window-vibrancy）+ windowSetEffect + 主题联动（dark/light/system）
+- [ ] download:add/cancel/removeRecord/clear/openDir/chooseDir/openFile + 3 并发队列 + dl:update + stale 处理
+- [ ] single-instance（二次启动聚焦）
+- [ ] disguise:*（COM lnk + PrivateExtractIcons + PNG→ICO，去掉 PowerShell）
+- [ ] app:checkUpdate（GitHub Releases 语义比较）+ update:available/latest
+- [ ] app:version/relaunch/factoryReset/openCacheDir/pickLocalAudio/pickLyricFile/copy/openExternal
+- [ ] settings:pickImage + registerLocalPath 白名单副作用
+
+## P5 长尾/验收
+- [ ] 听歌识别：WASAPI loopback 采集 → 16k WAV → AudD（替代 desktopCapturer）
+- [ ] desktopSources 兼容返回
+- [ ] 汽水 Rust 重实现全量实测（最高风险）
+- [ ] parity 全清单勾完 + CDP 回归（歌手页/百科/动效/悬浮词/五平台播放）
+- [ ] NSIS 安装包（tauri bundler）+ v2.0.0-alpha release
+- [ ] 移除 Electron 残留（src/main、src/preload、electron 依赖、旧构建配置）
+
+## 渲染层适配点（最小集）
+- [ ] lib/api.ts：window.api → Tauri invoke/listen（唯一大改，其余 100+ 文件零改动）
+- [ ] App.tsx:334 拖拽区 → data-tauri-drag-region
+- [ ] recognize.ts：loopback 改走 Rust 命令
+- [ ] index.html CSP：+ ipc:// http://ipc.localhost connect-src
+- [ ] vite.config.ts（root src/renderer、base ./、alias @shared/@renderer）
+
+## 已知差异（拟）
+- [d] appVersion.electron 字段 → 返回引擎标识 "tauri"
+- [d] 登录分区（persist:bili-login 等）→ WebView2 单 UDF + cookie 管理器定向清除
+- [d] macOS vibrancy 保持可编译，不承诺实测（本机 Windows）

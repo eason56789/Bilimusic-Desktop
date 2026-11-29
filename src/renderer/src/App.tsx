@@ -330,8 +330,8 @@ function Shell({ className }: { className?: string }) {
           />
         </>
       )}
-      {/* 标题栏(拖动区,右侧留出原生窗口按钮) */}
-      <div className={`${styles.titlebar} titlebar-drag`}>
+      {/* 标题栏(拖动区,右侧留出原生窗口按钮);Tauri 用 data-tauri-drag-region 替代 -webkit-app-region */}
+      <div className={`${styles.titlebar} titlebar-drag`} data-tauri-drag-region>
         <Text size={300} weight="semibold" style={{ color: tokens.colorNeutralForeground2 }}>
           BiliMusic
         </Text>
