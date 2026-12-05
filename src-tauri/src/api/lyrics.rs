@@ -708,7 +708,20 @@ pub async fn get_lyrics(song: &Value) -> Value {
         }
     }
 
-    // TODO(P2 后续): BILIBILI AI 字幕分支;QISHUI 原生词(P5)
+    // B站 AI 字幕(TS getLyrics 390-409):由 bili 字幕 hook 提供,
+    // 默认未装(bilibili 模块不经此文件静态依赖,避免模块挂载方式的耦合)
+    if result["lines"].as_array().map(|a| a.is_empty()).unwrap_or(true) && source == "BILIBILI" {
+        let hook = BILI_SUBTITLE_HOOK.get().copied();
+        if let Some(f) = hook {
+            if let Some((lines, provider)) = f(song).await {
+                if !lines.is_empty() {
+                    result = result_of(strip_lines(&lines), provider, &title);
+                }
+            }
+        }
+    }
+
+    // TODO(P5): QISHUI 原生词
 
     // 逐字补齐:主来源只有整行时间时,去其它来源找带逐字的版本
     // (TS enrichWithRichTiming 来源 0=QQ 跨平台搜索待接;此处移植来源 1/2)
@@ -799,4 +812,18 @@ pub async fn get_lyrics(song: &Value) -> Value {
 
     cache_put(&song_id, result.clone());
     result
+}
+
+/// B站 AI 字幕 hook:输入 Song,输出 (歌词行, provider 名)。
+/// 由 bilibili 侧在应用启动时注册(`install_bili_subtitle_hook`),
+/// 使本模块不静态依赖 bilibili(模块在 lib 与测试两种挂载下都能编译)。
+pub type BiliSubtitleHook = fn(&Value) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Option<(Vec<Value>, &'static str)>> + Send>,
+>;
+
+static BILI_SUBTITLE_HOOK: OnceLock<BiliSubtitleHook> = OnceLock::new();
+
+/// 注册 B站字幕 hook(幂等;重复注册忽略)。
+pub fn install_bili_subtitle_hook(f: BiliSubtitleHook) {
+    let _ = BILI_SUBTITLE_HOOK.set(f);
 }

@@ -172,9 +172,17 @@ async fn netease_match_picks_original_haikuotianqing() {
 #[tokio::test]
 async fn qq_match_picks_original_haikuotianqing() {
     let src = bili_haikuotianqing();
-    let hit = matching::find_qq_match(&src)
-        .await
-        .expect("QQ 应命中海阔天空原曲");
+    // QQ 搜索存在配额型 2001 抖动(详见 qq_kg_search.rs 注释):
+    // 容错重试,只有连续 4 次都失败才判失败
+    let mut hit_opt = None;
+    for attempt in 0..4 {
+        if let Some(h) = matching::find_qq_match(&src).await {
+            hit_opt = Some(h);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1500 + attempt * 2000)).await;
+    }
+    let hit = hit_opt.expect("QQ 应命中海阔天空原曲(已重试 4 次)");
     assert_eq!(hit.get("source"), Some(&json!("QQMUSIC")));
     let mid = hit.get("qqMid").and_then(Value::as_str).unwrap_or_default();
     assert!(!mid.is_empty(), "命中结果必须带 qqMid");

@@ -62,7 +62,12 @@
 - [ ] lyrics:setSongOffset（P3 曲库写入）
 
 ## P3 曲库/导入/登录
-- [ ] library:* 全部 19 个命令（含 setSetting 白名单与副作用、resetSettings 分区、pruneSongs）
+- [x] store 模块（library.json 原子写 + 300ms 防抖 + 102 键默认设置内嵌 + 退出强制 flush）
+- [x] library:* 20 命令 + playback:saveResume + lyrics:setSongOffset（真机：白名单拒绝注入、收藏切换、歌单创建、搜索历史、歌词偏移全通）
+- [x] 收藏页/设置页 UI 解锁（真机 7 行收藏 + 设置完整渲染,不再卡加载圈）
+- [x] B站评论 gRPC 真机（total 23）+ 歌词 B站 AI 字幕 hook 解耦接入
+- [x] Web Audio 真机（AudioContext + 频谱 128bin 真实能量）+ mediaSession metadata
+- [ ] 凭据加密（keyring）+ 平台导入 + 登录流程
 - [ ] library.json secrets：safeStorage → keyring(Windows 凭据管理器) + 旧 enc: DPAPI 迁移
 - [ ] app:backupCreate / appRestoreBackup（tar→zip crate + 回滚 + relaunch）
 - [ ] bili:favFolders/favPage/historyPage/importFav/importHistory

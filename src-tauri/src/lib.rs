@@ -3,6 +3,7 @@
 //! P0 不引入任何插件、托盘、悬浮窗或登录窗;窗口行为只用 tauri.conf.json 的默认配置。
 
 mod commands;
+pub mod store;
 
 pub mod api;
 pub mod media;
@@ -186,10 +187,20 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // 注册 B站字幕 hook 给歌词聚合层(避免 lyrics 模块静态依赖 bilibili)
+            crate::api::lyrics::install_bili_subtitle_hook(crate::api::bilibili::bili_subtitle_hook);
             // 音频缓存目录(app_data_dir/cache/audio),与 Electron userData 布局一致
             let data_dir = app.path().app_data_dir()?;
+            // 曲库持久化初始化(library.json 读写;原 Electron 布局 %APPDATA%/BiliMusic)
+            store::init(data_dir.clone())?;
             media::cache::init(data_dir)?;
             Ok(())
+        })
+        // 退出时强制落盘(防抖窗口内未写盘的变更不丢)
+        .on_window_event(|_w, ev| {
+            if let tauri::WindowEvent::Destroyed = ev {
+                crate::commands::flush_store();
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

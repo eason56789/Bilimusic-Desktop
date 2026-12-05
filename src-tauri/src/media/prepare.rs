@@ -334,27 +334,6 @@ fn local_media_url(path: &str) -> String {
     format!("bmedia://local/?path={}", percent_encode_component(path))
 }
 
-/// TS bilibili.ts 96-99:`songId.replace(/_p\d+$/, '')`。
-fn bvid_from_song_id(song_id: &str) -> String {
-    match song_id.rfind("_p") {
-        Some(idx) if song_id[idx + 2..].bytes().all(|b| b.is_ascii_digit()) && idx + 2 < song_id.len() && !song_id[idx + 2..].is_empty() => {
-            song_id[..idx].to_string()
-        }
-        _ => song_id.to_string(),
-    }
-}
-
-/// TS bilibili.ts 100-103:`_p(\d+)$` → 页码,缺省 1。
-fn page_from_song_id(song_id: &str) -> u32 {
-    if let Some(idx) = song_id.rfind("_p") {
-        let tail = &song_id[idx + 2..];
-        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
-            return tail.parse().unwrap_or(1);
-        }
-    }
-    1
-}
-
 /// BILIBILI 缓存下载(TS `downloadToCache` 275-337):
 /// 流式落盘 + 进度节流 200ms + 取消/错误时删除半截文件。返回是否成功。
 async fn download_to_cache(
@@ -640,13 +619,13 @@ pub async fn prepare_audio(
             .or_else(|| song.get("id").and_then(Value::as_str))
             .unwrap_or_default();
         if !bvid_raw.is_empty() {
-            let bvid = bvid_from_song_id(bvid_raw);
+            let bvid = bilibili::bvid_from_song_id(bvid_raw);
             let page = song
                 .get("page")
                 .and_then(Value::as_u64)
                 .filter(|p| *p > 0)
                 .map(|p| p as u32)
-                .unwrap_or_else(|| page_from_song_id(bvid_raw));
+                .unwrap_or_else(|| bilibili::page_from_song_id(bvid_raw));
             if let Some(cb) = progress_cb {
                 cb(json!({ "stage": "resolving" }));
             }

@@ -37,8 +37,8 @@ pub mod netease_lyric;
 
 use serde_json::{Value, from_str};
 
-use lyrics::{has_rich_timing, merge_translation, parse_lrc, parse_yrc, pick_lines};
-use qq_lyrics::{
+use bilimusic_lib::api::lyrics::{has_rich_timing, merge_translation, parse_lrc, parse_yrc, pick_lines};
+use bilimusic_lib::api::qq_lyrics::{
     decrypt_qrc_payload, extract_lyric_content, parse_qrc, qrc_decrypt, qrc_inflate,
 };
 
@@ -380,7 +380,7 @@ static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[tokio::test]
 async fn live_netease_lyric_347230() {
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let ly = netease_lyric::get_netease_lyric(347230)
+    let ly = bilimusic_lib::api::netease_lyric::get_netease_lyric(347230)
         .await
         .expect("get_netease_lyric request failed");
     let lrc = ly.get("lrc").and_then(Value::as_str).unwrap_or("");
@@ -402,7 +402,7 @@ async fn live_netease_lyric_347230() {
 #[tokio::test]
 async fn live_netease_lyrics_result_347230() {
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let result = lyrics::get_netease_lyrics_result(347230, "晴天")
+    let result = bilimusic_lib::api::lyrics::get_netease_lyrics_result(347230, "晴天")
         .await
         .expect("get_netease_lyrics_result returned None");
     assert_eq!(

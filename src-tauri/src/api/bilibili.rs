@@ -487,6 +487,28 @@ pub async fn resolve_play_url(bvid: &str, cid: Option<i64>, prefer_html5: bool) 
 
 // ============ 搜索归一化(TS searchVideos 129-165 + songFromVideo 105-124) ============
 
+/// TS bilibili.ts 96-99:`songId.replace(/_p\d+$/, '')`——从歌曲 id 取 bvid。
+pub fn bvid_from_song_id(song_id: &str) -> String {
+    if let Some(idx) = song_id.rfind("_p") {
+        let tail = &song_id[idx + 2..];
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return song_id[..idx].to_string();
+        }
+    }
+    song_id.to_string()
+}
+
+/// TS bilibili.ts 100-103:`_p(\d+)$` → 页码,缺省 1。
+pub fn page_from_song_id(song_id: &str) -> u32 {
+    if let Some(idx) = song_id.rfind("_p") {
+        let tail = &song_id[idx + 2..];
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return tail.parse().unwrap_or(1);
+        }
+    }
+    1
+}
+
 /// TS `parseDuration`:"H:MM:SS"/"M:SS"/秒数 → 秒。
 fn parse_duration_str(d: &str) -> i64 {
     let parts: Vec<i64> = d
@@ -1073,3 +1095,56 @@ async fn fetch_subtitle_content_inner(subtitle_url: &str) -> HttpResult<Value> {
 // 路径 `crate::api::bilibili::bilibili_grpc`。
 #[path = "bilibili_grpc.rs"]
 pub mod bilibili_grpc;
+
+/// 注册给 lyrics 聚合层的 B站字幕 hook 实现:
+/// 取 cid → 字幕轨道(中文优先/AI 其次)→ 抓字幕内容。
+/// 返回 (行, "bilibili");任一环节失败 → None(歌词聚合继续走其它来源)。
+pub fn bili_subtitle_hook(
+    song: &Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Option<(Vec<Value>, &'static str)>> + Send>,
+> {
+    let song = song.clone();
+    Box::pin(async move {
+        let bvid_raw = song
+            .get("bvid")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| song.get("id").and_then(Value::as_str))?;
+        let bvid = bvid_from_song_id(bvid_raw);
+        let page = song
+            .get("page")
+            .and_then(Value::as_u64)
+            .filter(|p| *p > 0)
+            .map(|p| p as u32)
+            .unwrap_or_else(|| page_from_song_id(bvid_raw));
+        let cid = get_cid_for_page(&bvid, page).await.ok()?;
+        if cid <= 0 {
+            return None;
+        }
+        let subs = get_video_subtitles(&bvid, cid).await.ok()?;
+        let empty: Vec<Value> = Vec::new();
+        let list = subs.as_array().unwrap_or(&empty);
+        // 优先中文字幕,其次 AI 字幕(type=1),再退第一条
+        let pick = list
+            .iter()
+            .find(|s| {
+                s.get("lan")
+                    .and_then(Value::as_str)
+                    .map(|l| l.starts_with("zh"))
+                    .unwrap_or(false)
+            })
+            .or_else(|| list.iter().find(|s| s.get("type").and_then(Value::as_i64) == Some(1)))
+            .or_else(|| list.first())?;
+        let url = pick
+            .get("subtitle_url")
+            .and_then(Value::as_str)
+            .filter(|u| !u.is_empty())?;
+        let lines = fetch_subtitle_content(url).await.ok()?;
+        let arr = lines.as_array().cloned().unwrap_or_default();
+        if arr.is_empty() {
+            return None;
+        }
+        Some((arr, "bilibili"))
+    })
+}

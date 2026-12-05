@@ -158,12 +158,52 @@ pub async fn api_comments(args: serde_json::Value) -> Result<serde_json::Value, 
         }
     };
 
+    // B站评论(视频级;非B站歌按「歌名 歌手」搜视频兜底)
+    let fetch_bili = || async {
+        use crate::api::bilibili;
+        let bvid = song
+            .get("bvid")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let bvid = match bvid {
+            Some(b) => b,
+            None => {
+                // 非B站歌曲:搜一个同名视频,取其评论区
+                let title = song.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let artist = song.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+                match bilibili::search_videos(&format!("{title} {artist}"), 1, "totalrank").await {
+                    Ok(list) => {
+                        let hit = list
+                            .as_array()
+                            .and_then(|a| a.first())
+                            .and_then(|it| it.get("bvid"))
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
+                        match hit {
+                            Some(b) => b,
+                            None => return err_r("B站未找到同名视频"),
+                        }
+                    }
+                    Err(_) => return err_r("B站评论获取失败"),
+                }
+            }
+        };
+        match bilibili::get_video_comments(&bvid, offset as i64, &order).await {
+            Ok(r) => ok_r(r),
+            Err(_) => err_r("B站评论获取失败"),
+        }
+    };
+
     // 聚合模式:并发拉取可用平台,合并混排(TS 810-843;B站评论待后续)
     if aggregate {
-        let jobs: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send>>)> = vec![
-            ("netease", Box::pin(fetch_netease())),
-            ("qq", Box::pin(fetch_qq())),
-        ];
+        let mut jobs: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send>>)> =
+            Vec::new();
+        if song.get("bvid").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
+            jobs.push(("bilibili", Box::pin(fetch_bili())));
+        }
+        jobs.push(("netease", Box::pin(fetch_netease())));
+        jobs.push(("qq", Box::pin(fetch_qq())));
         let mut valid: Vec<(String, Value)> = Vec::new();
         for (p, run) in jobs {
             if let Ok(serde_json::Value::Object(map)) = run.await {
@@ -230,7 +270,7 @@ pub async fn api_comments(args: serde_json::Value) -> Result<serde_json::Value, 
     match platform.as_deref() {
         Some("qq") => return fetch_qq().await,
         Some("netease") => return fetch_netease().await,
-        Some("bilibili") => return err_r("B站评论获取失败"),
+        Some("bilibili") => return fetch_bili().await,
         _ => {}
     }
     // 默认:原曲平台优先(TS 845-856)
@@ -248,6 +288,9 @@ pub async fn api_comments(args: serde_json::Value) -> Result<serde_json::Value, 
     }
     if song.get("neteaseId").and_then(Value::as_u64).unwrap_or(0) != 0 {
         return fetch_netease().await;
+    }
+    if song.get("bvid").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false) {
+        return fetch_bili().await;
     }
     err_r("该来源暂不支持评论(可在播放后查看B站评论)")
 }
@@ -1023,137 +1066,148 @@ pub fn kugou_user_playlists(args: serde_json::Value) -> Result<serde_json::Value
 
 // ============================== library (20 个) ==============================
 
-/// 原通道 `library:addListenTime`(P0 桩)。
+/// library:addListenTime(ms)
 #[tauri::command]
 pub fn library_add_listen_time(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:addListenTime")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let ms = arr.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
+    crate::store::add_listen_time(ms);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `library:addRecent`(P0 桩)。
+/// library:addRecent(song)
 #[tauri::command]
 pub fn library_add_recent(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:addRecent")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(song) = arr.first() {
+        crate::store::add_recent(song);
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `library:addSearchHistory`(P0 桩)。
+/// library:addSearchHistory(q)
 #[tauri::command]
 pub fn library_add_search_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:addSearchHistory")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(q) = arr.first().and_then(|v| v.as_str()) {
+        crate::store::add_search_history(q);
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `library:addSong`(P0 桩)。
+/// library:addSong(song)
 #[tauri::command]
 pub fn library_add_song(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:addSong")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(song) = arr.first() {
+        crate::store::add_song(song);
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `library:addToPlaylist`(P0 桩)。
+/// library:addToPlaylist(playlistId, songs) → Playlist[]
 #[tauri::command]
 pub fn library_add_to_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:addToPlaylist")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let pid = arr.first().and_then(|v| v.as_str()).unwrap_or("");
+    let songs = arr
+        .get(1)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(crate::store::add_to_playlist(pid, &songs))
 }
 
-/// 原通道 `library:clearRecent`(P0 桩)。
+/// library:clearRecent()
 #[tauri::command]
 pub fn library_clear_recent(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("library:clearRecent")
+    crate::store::clear_recent();
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `library:clearSearchHistory`(P0 桩)。
+/// library:clearSearchHistory()
 #[tauri::command]
 pub fn library_clear_search_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("library:clearSearchHistory")
+    crate::store::clear_search_history();
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `library:createPlaylist`(P0 桩)。
+/// library:createPlaylist(name, description) → Playlist
 #[tauri::command]
 pub fn library_create_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:createPlaylist")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let name = arr.first().and_then(|v| v.as_str()).unwrap_or("");
+    let desc = arr.get(1).and_then(|v| v.as_str());
+    Ok(crate::store::create_playlist(name, desc))
 }
 
-/// 原通道 `library:dedupeFavorites`(P0 桩)。
+/// library:dedupeFavorites() → 按「标题+歌手」归并(保留收藏顺序靠前者)
 #[tauri::command]
-pub fn library_dedupe_favorites(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:dedupeFavorites")
+pub fn library_dedupe_favorites(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let _ = (app, args);
+    let favs = crate::store::get_favorites();
+    let empty: Vec<Value> = Vec::new();
+    let list = favs.as_array().unwrap_or(&empty);
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut kept: Vec<String> = Vec::new();
+    for s in list {
+        let title = s.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        let artist = s.get("artist").and_then(Value::as_str).unwrap_or("").trim();
+        let key = format!("{}|{}", title, artist);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.insert(key);
+        if let Some(id) = s.get("id").and_then(Value::as_str) {
+            kept.push(id.to_string());
+        }
+    }
+    crate::store::mutate(|root| {
+        if let Some(r) = root.as_object_mut() {
+            r.insert(
+                "favoriteIds".to_string(),
+                Value::Array(kept.iter().map(|s| Value::String(s.clone())).collect()),
+            );
+        }
+    });
+    Ok(crate::store::get_favorites())
 }
 
-/// 原通道 `library:deletePlaylist`(P0 桩)。
+/// library:deletePlaylist(id)
 #[tauri::command]
 pub fn library_delete_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:deletePlaylist")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(id) = arr.first().and_then(|v| v.as_str()) {
+        crate::store::delete_playlist(id);
+    }
+    Ok(Value::Bool(true))
 }
 
 /// P0 实装(原通道 `library:get`):只读 app_data_dir/library.json;缺失时返回契约约定的
-/// 兜底 JSON。红线:存在即原样返回,绝不写回/迁移/改写,防止损坏真实用户数据。
+/// library:get → 全量库快照
 #[tauri::command]
 pub fn library_get(
     app: tauri::AppHandle,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let _ = args;
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("library:get 解析应用数据目录失败: {}", e))?;
-    let path = dir.join("library.json");
-    match std::fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content)
-            .map_err(|e| format!("library:get 解析 library.json 失败: {}", e)),
-        Err(_) => Ok(serde_json::json!({
-            "songs": {},
-            "playlists": {},
-            "recentPlays": [],
-            "searchHistory": [],
-            "downloads": [],
-            "downloadedIds": [],
-            "settings": {},
-            "favoriteIds": [],
-            "lyricOffsets": {},
-            "listenStats": { "totalMs": 0, "todayMs": 0, "date": "" }
-        })),
-    }
+    let _ = (app, args);
+    Ok(crate::store::get_library())
 }
 
 /// 原通道 `library:getFavorites`(只读):favoriteIds 顺序映射到 songs,缺失跳过。
-/// 与 ipc.ts:1082-1086 语义一致;绝不写 library.json。
+/// library:getFavorites() → Song[]
 #[tauri::command]
 pub fn library_get_favorites(
     app: tauri::AppHandle,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    use tauri::Manager;
-    let _ = args;
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("library:getFavorites 解析应用数据目录失败: {}", e))?;
-    let path = dir.join("library.json");
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("library:getFavorites 读取失败: {}", e))?;
-    let root: serde_json::Value =
-        serde_json::from_str(&content).map_err(|e| format!("library.json 解析失败: {}", e))?;
-    let songs = root.get("songs").cloned().unwrap_or(serde_json::json!({}));
-    let empty = Vec::new();
-    let ids = root
-        .get("favoriteIds")
-        .and_then(|v| v.as_array())
-        .unwrap_or(&empty);
-    let out: Vec<serde_json::Value> = ids
-        .iter()
-        .filter_map(|id| id.as_str())
-        .filter_map(|id| songs.get(id).cloned())
-        .collect();
-    Ok(serde_json::Value::Array(out))
+    let _ = (app, args);
+    Ok(crate::store::get_favorites())
 }
 
 /// 原通道 `library:importSourcePlaylist`(P0 桩)。
@@ -1163,32 +1217,56 @@ pub fn library_import_source_playlist(args: serde_json::Value) -> Result<serde_j
     stub("library:importSourcePlaylist")
 }
 
-/// 原通道 `library:removeFromPlaylist`(P0 桩)。
+/// library:removeFromPlaylist(playlistId, songId) → Playlist[]
 #[tauri::command]
 pub fn library_remove_from_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:removeFromPlaylist")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let pid = arr.first().and_then(|v| v.as_str()).unwrap_or("");
+    let sid = arr.get(1).and_then(|v| v.as_str()).unwrap_or("");
+    Ok(crate::store::remove_from_playlist(pid, sid))
 }
 
-/// 原通道 `library:removeSearchHistory`(P0 桩)。
+/// library:removeSearchHistory(q)
 #[tauri::command]
 pub fn library_remove_search_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:removeSearchHistory")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(q) = arr.first().and_then(|v| v.as_str()) {
+        crate::store::remove_search_history(q);
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `library:resetSettings`(P0 桩)。
+/// library:resetSettings(sections?) → Settings
 #[tauri::command]
 pub fn library_reset_settings(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:resetSettings")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let sections = arr
+        .first()
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        });
+    Ok(crate::store::reset_settings(sections))
 }
 
-/// 原通道 `library:setSetting`(P0 桩)。
+/// library:setSetting(key, value) → Settings(白名单 + 类型校验)
 #[tauri::command]
 pub fn library_set_setting(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:setSetting")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let Some(key) = arr.first().and_then(|v| v.as_str()) else {
+        return Ok(crate::store::get_settings());
+    };
+    let value = arr.get(1).cloned().unwrap_or(Value::Null);
+    let settings = crate::store::set_setting(key, &value);
+    // 自定义底图:bmedia://local 白名单登记
+    if (key == "customBgImage" || key == "uiBgImage") && value.is_string() {
+        if let Some(path) = value.as_str().filter(|p| !p.is_empty()) {
+            crate::media::cache::register_local_path(path);
+        }
+    }
+    Ok(settings)
 }
 
 /// 原通道 `library:syncPlaylist`(P0 桩)。
@@ -1198,18 +1276,25 @@ pub fn library_sync_playlist(args: serde_json::Value) -> Result<serde_json::Valu
     stub("library:syncPlaylist")
 }
 
-/// 原通道 `library:toggleFavorite`(P0 桩)。
+/// library:toggleFavorite(song) → {favorited}
 #[tauri::command]
 pub fn library_toggle_favorite(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:toggleFavorite")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let Some(song) = arr.first() else {
+        return Ok(serde_json::json!({ "favorited": false }));
+    };
+    let favorited = crate::store::toggle_favorite(song);
+    Ok(serde_json::json!({ "favorited": favorited }))
 }
 
-/// 原通道 `library:updatePlaylist`(P0 桩)。
+/// library:updatePlaylist(playlist)
 #[tauri::command]
 pub fn library_update_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:updatePlaylist")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(pl) = arr.first() {
+        crate::store::update_playlist(pl);
+    }
+    Ok(Value::Bool(true))
 }
 
 
@@ -1224,11 +1309,19 @@ pub async fn lyrics_get(args: serde_json::Value) -> Result<serde_json::Value, St
     Ok(crate::api::lyrics::get_lyrics(&song).await)
 }
 
-/// 原通道 `lyrics:setSongOffset`(P0 桩)。
+/// lyrics:setSongOffset(songId, ms|null) → bool
 #[tauri::command]
 pub fn lyrics_set_song_offset(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("lyrics:setSongOffset")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let Some(song_id) = arr.first().and_then(|v| v.as_str()) else {
+        return Ok(Value::Bool(false));
+    };
+    let ms = arr.get(1).and_then(|v| v.as_i64());
+    if arr.get(1).map(|v| !v.is_null() && !v.is_number()).unwrap_or(false) {
+        return Ok(Value::Bool(false));
+    }
+    crate::store::set_lyric_offset(song_id, ms);
+    Ok(Value::Bool(true))
 }
 
 
@@ -1275,11 +1368,14 @@ pub fn pages_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
 
 // ============================== playback (1 个) ==============================
 
-/// 原通道 `playback:saveResume`(P0 桩)。
+/// playback:saveResume(resume)(ipcRenderer.send 型,无返回值)
 #[tauri::command]
 pub fn playback_save_resume(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("playback:saveResume")
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(r) = arr.first() {
+        crate::store::save_resume(r);
+    }
+    Ok(Value::Bool(true))
 }
 
 
@@ -1497,3 +1593,7 @@ pub fn window_toggle_fullscreen(
     Ok(serde_json::json!(!current))
 }
 
+/// 退出前强制落盘(由 lib.rs 的 Destroyed 事件调用;防抖窗口内的变更不丢)。
+pub fn flush_store() {
+    crate::store::save_now();
+}
