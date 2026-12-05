@@ -39,3 +39,10 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 # 托盘
 # (tauri 内置 tray-icon feature)
+# 登录凭据加密存储(Electron safeStorage → Windows 凭据管理器)
+# windows-native 必须显式开启:否则 keyring 在 Windows 上会退化为进程内 mock(不持久)
+keyring = { version = "3", features = ["windows-native"] }
+# 二维码渲染(qrcode 默认带 svg/pic;只留 image 后端)
+qrcode = { version = "0.14", default-features = false, features = ["image"] }
+# PNG 编码(二维码 data URL 输出;只开 png,避免默认全格式拉一堆解码器)
+image = { version = "0.25", default-features = false, features = ["png"] }

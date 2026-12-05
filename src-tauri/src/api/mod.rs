@@ -5,12 +5,16 @@
 #![allow(dead_code)]
 
 pub mod artist;
+pub mod auth;
 pub mod bilibili;
 pub mod bilibili_grpc;
 pub mod charts;
 pub mod http;
+pub mod importer;
+pub mod kugou_login;
 pub mod kugou_search;
 pub mod kugou_url;
+pub mod link_import;
 pub mod lyrics;
 pub mod matching;
 pub mod netease;
@@ -20,6 +24,8 @@ pub mod qq_comments;
 pub mod qq_lyrics;
 pub mod qq_search;
 pub mod qq_url;
+pub mod secrets;
 pub mod song_hot;
+pub mod sync_delta;
 pub mod wbi;
 pub mod wiki;

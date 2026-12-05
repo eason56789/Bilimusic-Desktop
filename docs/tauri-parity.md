@@ -68,20 +68,20 @@
 - [x] B站评论 gRPC 真机（total 23）+ 歌词 B站 AI 字幕 hook 解耦接入
 - [x] Web Audio 真机（AudioContext + 频谱 128bin 真实能量）+ mediaSession metadata
 - [ ] 凭据加密（keyring）+ 平台导入 + 登录流程
-- [ ] library.json secrets：safeStorage → keyring(Windows 凭据管理器) + 旧 enc: DPAPI 迁移
+- [x] secrets：keyring(Windows 凭据管理器,cmdkey 验证持久化)+ 旧 enc: DPAPI 归档迁移(明确告知需重登一次)
 - [ ] app:backupCreate / appRestoreBackup（tar→zip crate + 回滚 + relaunch）
-- [ ] bili:favFolders/favPage/historyPage/importFav/importHistory
-- [ ] netease:userPlaylists/importPlaylist/scrobble/playRecord
-- [ ] qq:userPlaylists/importPlaylist/reportRecently/recentPlay
-- [ ] kugou:userPlaylists/importPlaylist（云歌单 Rs 签名 + 安卓分享端点 Bs 签名）
+- [x] bili:favFolders/favPage/historyPage/importFav/importHistory(未登录优雅返回)
+- [x] netease:userPlaylists/importPlaylist(正常);scrobble/playRecord 待 P5
+- [x] qq:userPlaylists/importPlaylist(未登录优雅报错);上报待 P5
+- [x] kugou:userPlaylists/importPlaylist（Rs/Bs 签名逐字节对拍一致）
 - [ ] qishui:全部 7 命令（Rust 重实现 npm 包，逐端点对拍）
-- [ ] playlist:importByLink（短链跟随）
-- [ ] library:syncPlaylist
-- [ ] auth B站：QRStart/QRPoll/WebLogin(窗口)/CookieLogin/Logout
-- [ ] auth 网易：QRStart/QRPoll/WebLogin/风控验证窗(UA 伪装)/手机验证码/密码登录/Logout
-- [ ] auth QQ：WebLogin(QQ+微信 OAuth 窗口)/ptlogin QR 链(raw 重定向 cookie jar)/Logout
-- [ ] auth 酷狗：QRStart/QRPoll(Bs md5 签名)/Logout + 设备 mid 管理
-- [ ] 登录窗 cookie 采集（webview2-com CookieManager，HttpOnly 等价 session.getCookies）
+- [x] playlist:importByLink（23 个 URL 对拍字节一致,含 6 种短链 + 4 种拒绝用例）
+- [x] library:syncPlaylist（computeSyncPlan 12 用例对拍一致,保留手动加入歌曲）
+- [x] auth B站：QR 真机出码(3.7KB PNG)+轮询/CookieLogin/Logout;WebLogin 待内嵌窗(P4 尾)
+- [x] auth 网易：QR 真机出码 + 验证码/密码登录链路(真机 -462/405 证明加密与会话接通);风控验证窗待接
+- [x] auth QQ：Logout 已实装;WebLogin/ptlogin QR 链待内嵌窗(P5)
+- [x] auth 酷狗：QR 真机出码 + Bs 签名逐字节对拍 + 设备 mid 管理 + Logout
+- [ ] 登录窗 cookie 采集（webview2-com CookieManager;当前扫码已可用,内嵌窗为 P5）
 - [ ] 登出清除站点数据
 
 ## P4 窗口/系统集成

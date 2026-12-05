@@ -1148,3 +1148,357 @@ pub fn bili_subtitle_hook(
         Some((arr, "bilibili"))
     })
 }
+
+// ============ 扫码登录(移植 src/main/api/bilibili.ts 710-780 的 QR 段) ============
+
+/// TS `getLoginQRCode()`:passport 二维码生成接口。
+/// 成功返回 `(url, qrcode_key)`;`code != 0` 或网络失败返回 `None`。
+pub async fn get_login_qr_code() -> Option<(String, String)> {
+    let headers = base_headers(None);
+    let url =
+        "https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-header";
+    let resp = match http::http_get_text(url, &headers).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[Bilibili] QR error: {e}");
+            return None;
+        }
+    };
+    let json: Value = match serde_json::from_str(&resp.text) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("[Bilibili] QR error: {e}");
+            return None;
+        }
+    };
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        return None;
+    }
+    let url = json
+        .pointer("/data/url")
+        .and_then(Value::as_str)?
+        .to_string();
+    let key = json
+        .pointer("/data/qrcode_key")
+        .and_then(Value::as_str)?
+        .to_string();
+    Some((url, key))
+}
+
+/// 轮询结果(TS `QRLoginState` 的 Rust 形态)。
+#[derive(Debug, Clone)]
+pub struct QrLoginState {
+    pub status: &'static str,
+    pub message: String,
+    /// 仅 `ok` 时有值:合并好的 cookie 串。
+    pub cookie: Option<String>,
+}
+
+impl QrLoginState {
+    fn simple(status: &'static str, message: &str) -> Self {
+        Self {
+            status,
+            message: message.to_string(),
+            cookie: None,
+        }
+    }
+}
+
+/// TS `pollLoginQR(key)`:
+/// `data.code` 0=成功(收集 Set-Cookie + 跟随 SSO 跳转再收集)、86090=已扫、
+/// 86101=等待、86038=过期,其余按 `状态: N` 报错。
+///
+/// 成功分支的 cookie 收集逻辑与 TS 逐条对应:
+/// 1. 轮询响应自身的 Set-Cookie;
+/// 2. 若响应带 `data.url`(SSO 跳转地址),GET 一次并收集其 Set-Cookie,与 1 合并;
+/// 3. 若合并结果里仍没有 SESSDATA 而 sso url 的 query 里带 SESSDATA,
+///    从 query 解析后合并(解码顺序与 TS 一致)。
+pub async fn poll_login_qr(key: &str) -> QrLoginState {
+    let headers = base_headers(None);
+    let url = format!(
+        "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key={key}&source=main-fe-header"
+    );
+    let resp = match http::http_get_text(&url, &headers).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[Bilibili] QR poll error: {e}");
+            return QrLoginState::simple("error", "网络错误");
+        }
+    };
+    let json: Value = match serde_json::from_str(&resp.text) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("[Bilibili] QR poll error: {e}");
+            return QrLoginState::simple("error", "网络错误");
+        }
+    };
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        let message = json
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("请求失败")
+            .to_string();
+        return QrLoginState::simple("error", &message);
+    }
+    let data = json.get("data").cloned().unwrap_or(Value::Null);
+    let data_code = data.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    match data_code {
+        0 => {
+            let mut cookie = collect_set_cookie(&resp.set_cookies);
+            let sso = data
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !sso.is_empty() {
+                if let Ok(sso_resp) = http::http_get_text(&sso, &headers).await {
+                    let c = collect_set_cookie(&sso_resp.set_cookies);
+                    if !c.is_empty() {
+                        cookie = merge_cookie_strings(&cookie, &c);
+                    }
+                }
+            }
+            if !cookie.contains("SESSDATA") && sso.contains("SESSDATA=") {
+                let q = sso.split_once('?').map(|(_, q)| q).unwrap_or("");
+                let extra = q
+                    .split('&')
+                    .filter(|kv| kv.contains('='))
+                    .map(|kv| {
+                        // TS: kv.split('=')[0] / kv.split('=')[1] —— 只取前两段
+                        // (值里再含 '=' 会被丢弃;照抄以免与 TS 产出的 cookie 不一致)
+                        let mut parts = kv.split('=');
+                        let k = parts.next().unwrap_or("");
+                        let v = parts.next().unwrap_or("");
+                        // TS decodeURIComponent(此处是解码,不是编码)
+                        format!("{}={}", percent_decode(k), percent_decode(v))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                cookie = merge_cookie_strings(&cookie, &extra);
+            }
+            QrLoginState {
+                status: "ok",
+                message: "登录成功".to_string(),
+                cookie: Some(cookie),
+            }
+        }
+        86090 => QrLoginState::simple("scanned", "已扫描,请在手机上确认"),
+        86101 => QrLoginState::simple("waiting", "等待扫码..."),
+        86038 => QrLoginState::simple("expired", "二维码已过期"),
+        other => QrLoginState::simple("error", &format!("状态: {other}")),
+    }
+}
+
+/// TS `getUserInfo()`:nav 接口(使用已设置的 cookie)。
+/// 返回 `{uid,nickname,avatar}`;未登录/失败返回 `None`。
+pub async fn get_user_info() -> Option<Value> {
+    let mut headers = base_headers(None);
+    let cookie = get_cookie();
+    if !cookie.is_empty() {
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            headers.insert(COOKIE, value);
+        }
+    }
+    let resp = http::http_get_text("https://api.bilibili.com/x/web-interface/nav", &headers)
+        .await
+        .ok()?;
+    let json: Value = serde_json::from_str(&resp.text).ok()?;
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        return None;
+    }
+    let d = json.get("data")?;
+    if d.get("isLogin").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(serde_json::json!({
+        "uid": d.get("mid").and_then(Value::as_i64).unwrap_or(0),
+        "nickname": d.get("uname").and_then(Value::as_str).unwrap_or(""),
+        "avatar": d.get("face").and_then(Value::as_str).unwrap_or(""),
+        "isLogin": true,
+    }))
+}
+
+/// TS `parseBiliCookieString`(ipc.ts 178-217):解析粘贴的 B 站 cookie。
+///
+/// 支持裸值(`SESSDATA=x; bili_jct=y`)、多行、浏览器 JSON 片段(`[{name,value}]`
+/// 或 `{name,value}`)。要求至少含 SESSDATA;缺 DedeUserID 时补空字段。
+/// 解析失败返回 `None`。
+pub fn parse_bili_cookie_string(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut src = text.to_string();
+    // 兼容从浏览器复制 JSON(cookie 数组或 {name,value} 对象)
+    if text.starts_with('[') || text.starts_with('{') {
+        if let Ok(j) = serde_json::from_str::<Value>(text) {
+            let arr: Vec<Value> = match j {
+                Value::Array(a) => a,
+                other => vec![other],
+            };
+            src = arr
+                .iter()
+                .filter_map(|c| {
+                    let name = c.get("name")?.as_str()?;
+                    let value = match c.get("value")? {
+                        Value::String(s) => s.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    if name.is_empty() {
+                        None
+                    } else {
+                        Some(format!("{name}={value}"))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+        }
+    }
+    // 去掉 "Cookie:" 前缀(TS /^\s*cookie\s*:\s*/i)
+    let mut cleaned = src.trim().to_string();
+    {
+        let head: String = cleaned.chars().take(8).collect();
+        let head_lower = head.to_lowercase();
+        let head_trim = head_lower.trim_start();
+        if head_trim.starts_with("cookie") && head_trim[6..].trim_start().starts_with(':') {
+            if let Some(pos) = cleaned.find(':') {
+                cleaned = cleaned[pos + 1..].to_string();
+            }
+        }
+    }
+    // 换行 → 分隔符
+    let cleaned: String = cleaned
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ';' } else { c })
+        .collect();
+    // 连续分隔符 (;\s*)+ → "; "
+    let mut normalized = String::with_capacity(cleaned.len());
+    let mut iter = cleaned.chars().peekable();
+    while let Some(c) = iter.next() {
+        if c == ';' {
+            normalized.push(';');
+            while let Some(&n) = iter.peek() {
+                if n == ';' || n.is_whitespace() {
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            normalized.push(' ');
+        } else {
+            normalized.push(c);
+        }
+    }
+    let mut pairs: Vec<String> = Vec::new();
+    for seg in normalized.split(';') {
+        let s = seg.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let Some(eq) = s.find('=') else { continue };
+        if eq == 0 {
+            continue;
+        }
+        let name = s[..eq].trim();
+        let value = s[eq + 1..].trim();
+        if name.is_empty() {
+            continue;
+        }
+        // TS /^[A-Za-z0-9_.-]+$/
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+        {
+            continue;
+        }
+        // 过滤掉粘贴 URL 时带出来的查询参数名
+        let lower = name.to_lowercase();
+        if matches!(lower.as_str(), "https" | "http" | "www") {
+            continue;
+        }
+        pairs.push(format!("{name}={value}"));
+    }
+    let has = |n: &str| {
+        let prefix = format!("{n}=");
+        pairs.iter().any(|p| p.starts_with(&prefix))
+    };
+    // 必需字段:SESSDATA(登录态核心);bili_jct 用于写操作,能带就带
+    if !has("SESSDATA") {
+        return None;
+    }
+    if !has("DedeUserID") {
+        // 部分用户只粘了 SESSDATA:补空 DedeUserID 让后续接口自行判断
+        pairs.push("DedeUserID=".to_string());
+    }
+    Some(pairs.join("; "))
+}
+
+/// TS `decodeURIComponent` 的等价实现(query 串里出现在 SSO 回跳参数上)。
+///
+/// 注意 `decodeURIComponent` 不解码 `+` 为空格(那是 form 编码语义),这里保持一致;
+/// 非法转义序列原样保留(JS 会抛 URIError,但该分支仅用于尽力补全 cookie,不应中断登录)。
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// TS `finishBiliLogin`:写入 cookie 状态 + 凭据管理器,并拉取资料卡。
+///
+/// 说明:`library.json` 里同样写入明文 `biliCookie` —— `api::importer` 的收藏夹/
+/// 观看历史/在线歌单是直接读 `library.json` 的(任务约束不允许改它的语义),
+/// 凭据管理器只作为额外的托管副本(safeStorage 等价物)。
+pub async fn finish_bili_login(cookie: &str) {
+    set_cookie(cookie);
+    super::secrets::save_bili_cookie(cookie);
+    crate::store::mutate(|root| {
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("biliCookie".to_string(), Value::String(cookie.to_string()));
+        }
+    });
+    if let Some(info) = get_user_info().await {
+        let avatar = super::auth::cover_proxy_url(
+            info.get("avatar").and_then(Value::as_str),
+        )
+        .unwrap_or_default();
+        crate::store::mutate(|root| {
+            if let Some(obj) = root.as_object_mut() {
+                obj.insert(
+                    "biliProfile".to_string(),
+                    serde_json::json!({
+                        "uid": info.get("uid").and_then(Value::as_i64).unwrap_or(0),
+                        "nickname": info.get("nickname").and_then(Value::as_str).unwrap_or(""),
+                        "avatar": avatar,
+                    }),
+                );
+            }
+        });
+    }
+}
+
+/// TS `auth:biliLogout`:清 cookie / 凭据 / 资料卡。
+pub fn logout_bili() {
+    set_cookie("");
+    super::secrets::delete_secret(super::secrets::KEY_BILI_COOKIE);
+    crate::store::mutate(|root| {
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("biliCookie".to_string(), Value::String(String::new()));
+            obj.insert("biliProfile".to_string(), Value::Null);
+        }
+    });
+}

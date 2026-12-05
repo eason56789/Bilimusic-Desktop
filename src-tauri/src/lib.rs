@@ -207,6 +207,10 @@ pub fn run() {
             // 曲库持久化初始化(library.json 读写;原 Electron 布局 %APPDATA%/BiliMusic)
             store::init(data_dir.clone())?;
             media::cache::init(data_dir)?;
+            // 登录态恢复(必须在 store 初始化之后):
+            // 1) Electron 遗留的 enc:* DPAPI 密文 → 无损搬进系统凭据管理器(需重新登录);
+            // 2) 凭据管理器里的可用凭据 → 注入各平台客户端的内存态。
+            crate::api::auth::restore_credentials_at_startup();
             // 启动应用窗口材质(Mica/Acrylic)
             if let Some(win) = app.get_webview_window("main") {
                 let effect = crate::store::get_settings()

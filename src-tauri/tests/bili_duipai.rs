@@ -9,6 +9,10 @@
 //!
 //! 运行:`cargo test --test bili_duipai`(在 src-tauri/ 下)。
 
+// importer.rs(api/mod.rs 的子模块)通过 crate::store 读登录态/写歌单;
+// 测试二进制没有 tauri 上下文,用同一文件的最小实现满足符号解析。
+#[path = "../src/store.rs"]
+mod store;
 #[path = "../src/api/mod.rs"]
 mod api;
 

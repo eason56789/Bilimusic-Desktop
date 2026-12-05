@@ -108,11 +108,10 @@ impl Url {
 /// `/^https?:\/\//i`。
 fn starts_with_http_scheme(s: &str) -> bool {
     let b = s.as_bytes();
-    if b.len() < 7 {
-        return false;
+    if b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"http://") {
+        return true;
     }
-    let head = &s[..7];
-    head.eq_ignore_ascii_case("http://") || (b.len() >= 8 && s[..8].eq_ignore_ascii_case("https://"))
+    b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://")
 }
 
 /// `(^|\.)domain$`(host 已小写)。
@@ -195,7 +194,7 @@ fn collection_token_at(s: &str, i: usize) -> Option<(String, usize)> {
 /// `/playlist\/(\d+)/`、`/\/special\/[^/]+\/(\d+)/` 这类"字面量后紧跟数字"的路径匹配。
 fn path_after(s: &str, needle: &str) -> Option<String> {
     let pos = s.find(needle)?;
-    digits_at(s, pos + needle.len())
+    digits_at(s, pos + needle.len()).map(str::to_owned)
 }
 
 /// `/\/special\/[^/]+\/(\d+)/`:
@@ -623,9 +622,9 @@ fn host_of_input(input: &str) -> String {
 /// 识别链接并拉取歌单内容(TS `fetchPlaylistByLink`)。
 pub async fn fetch_playlist_by_link(input: &str) -> Result<LinkedPlaylist, String> {
     let mut parsed = parse_playlist_link(input);
-    /// 概念版歌单:短链提取出的 globalId/specialId
+    // 概念版歌单:短链提取出的 globalId/specialId
     let mut kg_collection: Option<(String, Option<String>)> = None;
-    /// 概念版歌单名(分享页 og:title 抓到的,API 不返回时兜底)
+    // 概念版歌单名(分享页 og:title 抓到的,API 不返回时兜底)
     let mut kg_collection_name = String::new();
 
     let need_follow = parsed.as_ref().map(|p| p.id.is_empty()).unwrap_or(true);
@@ -639,7 +638,10 @@ pub async fn fetch_playlist_by_link(input: &str) -> Result<LinkedPlaylist, Strin
                 parsed = Some(p);
             }
         }
-        let parsed_platform = parsed.as_ref().map(|p| p.platform.as_str()).unwrap_or("");
+        let parsed_platform = parsed
+            .as_ref()
+            .map(|p| p.platform.clone())
+            .unwrap_or_default();
         let parsed_id_empty = parsed.as_ref().map(|p| p.id.is_empty()).unwrap_or(true);
         // QQ音乐App短链(u?__=xxx):302 跳转到完整分享页后再解析
         if parsed_platform == "qq" && parsed_id_empty {

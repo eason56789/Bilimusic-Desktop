@@ -501,6 +501,512 @@ pub async fn weapi_post_for_probe(path: &str, payload: &str) -> HttpResult<Value
     weapi_post(path, payload).await
 }
 
+// ============ 登录辅助(P4 auth 通道追加) ============
+
+/// TS `request(..., { useCookies: false })` 的 WEAPI 形态:不附加 Cookie 头、
+/// `csrf_token` 固定为空串,但仍把响应 Set-Cookie 合并进全局 cookie 状态
+/// (TS 的 `mergeSetCookies` 在 `useCookies` 为 false 时同样执行)。
+///
+/// 二维码 unikey / 轮询都用这个形态:未登录时带匿名指纹 cookie 反而会让服务端
+/// 走另一条风控分支(TS 注释 "useCookies: false")。
+pub async fn weapi_post_no_cookies(path: &str, payload_json: &str) -> HttpResult<Value> {
+    let p = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    let url = format!("https://music.163.com/weapi{p}?csrf_token=");
+    let (params, enc_sec_key) = crypto::weapi(payload_json, None);
+    let mut headers = base_headers();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let body = format!(
+        "params={}&encSecKey={}",
+        http::form_urlencode(&params),
+        http::form_urlencode(&enc_sec_key)
+    );
+    let resp = http::http_post_text(&url, body.as_bytes(), &headers).await?;
+    merge_set_cookies(&resp.set_cookies);
+    serde_json::from_str(&resp.text).map_err(|e| {
+        HttpError(format!(
+            "JSON parse error: {e}; body: {}",
+            http::head(&resp.text, 200)
+        ))
+    })
+}
+
+/// TS `getNeteaseAccount()`:WEAPI `/w/nuser/account/get` → `{userId,nickname,avatarUrl}`。
+/// 未登录/无 profile 时返回 `None`。
+pub async fn get_account() -> HttpResult<Option<Value>> {
+    let json = weapi_post_for_probe("/w/nuser/account/get", "{}").await?;
+    if code_of(&json) != Some(200) {
+        return Ok(None);
+    }
+    let Some(profile) = json.get("profile") else {
+        return Ok(None);
+    };
+    if profile.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::json!({
+        "userId": profile.get("userId").and_then(Value::as_i64).unwrap_or(0),
+        "nickname": profile.get("nickname").and_then(Value::as_str).unwrap_or(""),
+        "avatar": profile.get("avatarUrl").and_then(Value::as_str).unwrap_or(""),
+    })))
+}
+
+/// 把一批 cookie 合并进全局状态(TS `finishLogin` 的 `Object.assign(cookies, session.cookies)`)。
+pub fn merge_cookies(extra: HashMap<String, String>) {
+    let mut current = cookies();
+    for (k, v) in extra {
+        current.insert(k, v);
+    }
+    set_cookies(current);
+}
+
+// ============ 登录(TS netease.ts 150-480 的手机号/二维码流程) ============
+//
+// 移植要点(勿凭记忆改):
+// - 登录请求走 WEAPI,但**不带** `?csrf_token=` query,而是把 csrf_token 放进密文载荷;
+// - UA 换成 `LOGIN_UA`(Chrome 140),能显著降低"网络环境存在安全风险"风控;
+// - 发码与登录必须复用同一个 cookie 会话(风控要求),10 分钟有效;
+// - 登录成功以 Set-Cookie 里的 `MUSIC_U` 为准。
+
+/// 登录专用 UA(TS `LOGIN_UA`,Chrome 140)。
+const LOGIN_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+/// 登录会话有效期(TS `LOGIN_SESSION_TTL` = 10 分钟,毫秒)。
+const LOGIN_SESSION_TTL_MS: u128 = 10 * 60_000;
+
+/// TS `cloudmusicDllEncodeId`:deviceId 与固定密钥逐字节异或后取 MD5-Base64。
+///
+/// 注意按 **字符** 而不是字节异或(TS `c.charCodeAt(0)`):deviceId 恒为 ASCII,
+/// 两者等价;这里按字节实现更直接,并对非 ASCII 输入按 UTF-8 字节处理。
+pub fn cloudmusic_dll_encode_id(device_id: &str) -> String {
+    const KEY: &[u8] = b"3go8&$8*3*3h0k(2)2";
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let xored: Vec<u8> = device_id
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ KEY[i % KEY.len()])
+        .collect();
+    let mut hasher = md5::Md5::new();
+    use md5::Digest;
+    hasher.update(&xored);
+    STANDARD.encode(hasher.finalize())
+}
+
+/// TS `buildRiskCookies()` 的纯函数形态(全部随机值显式传入,便于对拍)。
+///
+/// 返回**有序**键值对,顺序与 TS 对象字面量一致。
+pub fn build_risk_cookies_with(
+    device_id: &str,
+    nuid: &str,
+    now_ms: u128,
+    wn: &str,
+    nmtid: &str,
+) -> Vec<(String, String)> {
+    vec![
+        ("os".to_string(), "pc".to_string()),
+        ("appver".to_string(), "3.1.17.204416".to_string()),
+        (
+            "osver".to_string(),
+            "Microsoft-Windows-10-Professional-build-19045-64bit".to_string(),
+        ),
+        ("channel".to_string(), "netease".to_string()),
+        ("deviceId".to_string(), device_id.to_string()),
+        ("_ntes_nuid".to_string(), nuid.to_string()),
+        ("_ntes_nnid".to_string(), format!("{nuid},{now_ms}")),
+        ("WNMCID".to_string(), format!("{wn}.{now_ms}.01.0")),
+        ("WEVNSM".to_string(), "1.0.0".to_string()),
+        ("NMTID".to_string(), nmtid.to_string()),
+    ]
+}
+
+/// TS `buildRiskCookies()`:设备指纹 + 随机值。`deviceId` 复用全局 cookie 里的值
+/// (首次生成后进程内保持不变,与 TS 的 `cookies.deviceId` 持久化语义一致)。
+pub fn build_risk_cookies() -> HashMap<String, String> {
+    let device_id = with_cookies(|map| {
+        map.entry("deviceId".to_string())
+            .or_insert_with(generate_device_id)
+            .clone()
+    });
+    let nuid = random_hex32();
+    let nmitd = random_hex32();
+    let now = now_millis();
+    let wn: String = {
+        let mut rng = rand::thread_rng();
+        (0..6).map(|_| (rng.gen_range(b'a'..=b'z')) as char).collect()
+    };
+    build_risk_cookies_with(&device_id, &nuid, now, &wn, &nmitd)
+        .into_iter()
+        .collect()
+}
+
+/// 登录会话(TS `LoginSession`)。
+#[derive(Clone)]
+struct LoginSession {
+    cookies: HashMap<String, String>,
+    expires_at: u128,
+    phone: Option<String>,
+    countrycode: Option<String>,
+}
+
+impl LoginSession {
+    fn alive(&self) -> bool {
+        self.expires_at > now_millis()
+    }
+}
+
+static LOGIN_SESSION: OnceLock<Mutex<Option<LoginSession>>> = OnceLock::new();
+
+fn login_session_cell() -> &'static Mutex<Option<LoginSession>> {
+    LOGIN_SESSION.get_or_init(|| Mutex::new(None))
+}
+
+fn take_session() -> Option<LoginSession> {
+    login_session_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn put_session(session: LoginSession) {
+    *login_session_cell().lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
+}
+
+fn clear_session() {
+    *login_session_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// 把 `__csrf` 插入已序列化的 JSON 对象末尾(等价 TS `{...data, csrf_token}`)。
+fn json_with_csrf(base_json: &str, csrf: &str) -> String {
+    let trimmed = base_json.trim_end();
+    if let Some(body) = trimmed.strip_suffix('}') {
+        if body.trim_end().ends_with('{') {
+            return format!("{{\"csrf_token\":{}}}", json_quote(csrf));
+        }
+        return format!("{body},\"csrf_token\":{}}}", json_quote(csrf));
+    }
+    format!("{{\"csrf_token\":{}}}", json_quote(csrf))
+}
+
+/// TS `readLoginSetCookies`:响应 Set-Cookie → name/value map。
+fn read_login_set_cookies(set_cookies: &[String]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for sc in set_cookies {
+        if let Some((name, value)) = http::parse_set_cookie(sc) {
+            out.insert(name, value);
+        }
+    }
+    out
+}
+
+/// TS `loginRequest`:密文载荷含 csrf_token,UA 用 LOGIN_UA,会话 cookie 手动拼头;
+/// 响应 Set-Cookie 回填会话。
+async fn login_request(path: &str, base_json: &str, session: &mut LoginSession) -> HttpResult<Value> {
+    let csrf = session.cookies.get("__csrf").cloned().unwrap_or_default();
+    let payload = json_with_csrf(base_json, &csrf);
+    let (params, enc_sec_key) = crypto::weapi(&payload, None);
+    let p = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    let url = format!("https://music.163.com/weapi{p}");
+    let cookie_str = session
+        .cookies
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static(LOGIN_UA));
+    headers.insert(REFERER, HeaderValue::from_static("https://music.163.com/"));
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    if !cookie_str.is_empty() {
+        if let Ok(value) = HeaderValue::from_str(&cookie_str) {
+            headers.insert(COOKIE, value);
+        }
+    }
+    let body = format!(
+        "params={}&encSecKey={}",
+        http::form_urlencode(&params),
+        http::form_urlencode(&enc_sec_key)
+    );
+    let resp = http::http_post_text(&url, body.as_bytes(), &headers).await?;
+    for (k, v) in read_login_set_cookies(&resp.set_cookies) {
+        session.cookies.insert(k, v);
+    }
+    serde_json::from_str(&resp.text).map_err(|e| {
+        HttpError(format!(
+            "JSON parse error: {e}; body: {}",
+            http::head(&resp.text, 200)
+        ))
+    })
+}
+
+/// TS `ensureAnonymousToken`:注册匿名令牌(MUSIC_A),失败不阻断登录。
+async fn ensure_anonymous_token() {
+    if cookies().contains_key("MUSIC_A") {
+        return;
+    }
+    let device_id = generate_device_id();
+    let mut session = LoginSession {
+        cookies: build_risk_cookies(),
+        expires_at: now_millis() + LOGIN_SESSION_TTL_MS,
+        phone: None,
+        countrycode: None,
+    };
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let encoded = STANDARD.encode(format!(
+        "{device_id} {}",
+        cloudmusic_dll_encode_id(&device_id)
+    ));
+    let body = format!("{{\"username\":{}}}", json_quote(&encoded));
+    if let Ok(json) = login_request("register/anonimous", &body, &mut session).await {
+        if code_of(&json) == Some(200) {
+            merge_cookies(session.cookies.clone());
+        }
+    }
+}
+
+/// TS `freshLoginSession`:反风控指纹 + 匿名令牌(+ 人机验证窗口带来的额外 cookie)。
+async fn fresh_login_session(
+    phone: Option<&str>,
+    countrycode: Option<&str>,
+    extra_cookies: Option<&str>,
+) -> LoginSession {
+    ensure_anonymous_token().await;
+    let mut cookies_map = build_risk_cookies();
+    let global = cookies();
+    if let Some(v) = global.get("MUSIC_A") {
+        cookies_map.insert("MUSIC_A".to_string(), v.clone());
+    }
+    if let Some(v) = global.get("__csrf") {
+        cookies_map.insert("__csrf".to_string(), v.clone());
+    }
+    if let Some(extra) = extra_cookies {
+        for pair in extra.split(';') {
+            if let Some(idx) = pair.find('=') {
+                let name = pair[..idx].trim();
+                let value = pair[idx + 1..].trim();
+                if !name.is_empty() {
+                    cookies_map.insert(name.to_string(), value.to_string());
+                }
+            }
+        }
+    }
+    LoginSession {
+        cookies: cookies_map,
+        expires_at: now_millis() + LOGIN_SESSION_TTL_MS,
+        phone: phone.map(str::to_string),
+        countrycode: countrycode.map(str::to_string),
+    }
+}
+
+/// 把 extraCookies 合并进已有会话(TS 每个入口都做的同名循环)。
+fn merge_extra_cookies(session: &mut LoginSession, extra_cookies: Option<&str>) {
+    if let Some(extra) = extra_cookies {
+        for pair in extra.split(';') {
+            if let Some(idx) = pair.find('=') {
+                let name = pair[..idx].trim();
+                let value = pair[idx + 1..].trim();
+                if !name.is_empty() {
+                    session.cookies.insert(name.to_string(), value.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// TS `withFriendlyMessage`:错误码 → 中文文案。
+fn with_friendly_message(json: Value) -> Value {
+    if code_of(&json) == Some(200) {
+        return json;
+    }
+    let code = code_of(&json).unwrap_or(0);
+    let known = match code {
+        400 => Some("手机号或验证码无效"),
+        501 => Some("手机号尚未注册"),
+        502 => Some("登录凭证校验失败"),
+        503 => Some("验证码错误或已过期"),
+        405 => Some("操作过于频繁,请稍后重试"),
+        _ => None,
+    };
+    let message = match known {
+        Some(m) => m.to_string(),
+        None => match json.get("message").and_then(Value::as_str) {
+            Some(m) => format!("{m} ({code})"),
+            None => format!("登录失败({code}),请尝试扫码登录"),
+        },
+    };
+    let mut out = json;
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("message".to_string(), Value::String(message));
+    }
+    out
+}
+
+/// TS `sendCaptcha(phone, ctcode='86', extraCookies)`:发送短信验证码。
+pub async fn send_captcha(
+    phone: &str,
+    countrycode: &str,
+    extra_cookies: Option<&str>,
+) -> HttpResult<Value> {
+    let reuse = take_session().filter(|s| {
+        s.alive()
+            && s.phone.as_deref() == Some(phone)
+            && s.countrycode.as_deref() == Some(countrycode)
+    });
+    let mut session = match reuse {
+        Some(s) => s,
+        None => fresh_login_session(Some(phone), Some(countrycode), None).await,
+    };
+    merge_extra_cookies(&mut session, extra_cookies);
+    let body = format!(
+        "{{\"ctcode\":{},\"cellphone\":{},\"secrete\":\"music_middleuser_pclogin\"}}",
+        json_quote(countrycode),
+        json_quote(phone)
+    );
+    let json = login_request("sms/captcha/sent", &body, &mut session).await?;
+    if code_of(&json) != Some(200) {
+        clear_session();
+        let message = json
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("验证码发送失败,请稍后重试")
+            .to_string();
+        let mut out = json;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("message".to_string(), Value::String(message));
+        }
+        return Ok(out);
+    }
+    if json.get("data").and_then(Value::as_bool) != Some(true) {
+        let mut out = json;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("code".to_string(), Value::from(500));
+            obj.insert(
+                "message".to_string(),
+                Value::String("网易云未确认发送验证码,请稍后重试".to_string()),
+            );
+        }
+        return Ok(out);
+    }
+    session.expires_at = now_millis() + LOGIN_SESSION_TTL_MS;
+    put_session(session);
+    Ok(json)
+}
+
+/// TS `loginByCaptcha`:验证码登录(复用发码会话)。
+pub async fn login_by_captcha(
+    phone: &str,
+    captcha: &str,
+    countrycode: &str,
+    extra_cookies: Option<&str>,
+) -> HttpResult<Value> {
+    let reuse = take_session().filter(|s| {
+        s.alive() && s.phone.as_deref() == Some(phone)
+    });
+    let mut session = match reuse {
+        Some(s) => s,
+        None => fresh_login_session(Some(phone), Some(countrycode), None).await,
+    };
+    merge_extra_cookies(&mut session, extra_cookies);
+    let body = format!(
+        "{{\"type\":\"1\",\"https\":\"true\",\"phone\":{},\"countrycode\":{},\"captcha\":{},\"remember\":\"true\",\"secureCaptcha\":\"\"}}",
+        json_quote(phone),
+        json_quote(countrycode),
+        json_quote(captcha)
+    );
+    let json = login_request("w/login/cellphone", &body, &mut session).await?;
+    if code_of(&json) != Some(200) {
+        return Ok(with_friendly_message(json));
+    }
+    if !session.cookies.contains_key("MUSIC_U") && !cookies().contains_key("MUSIC_U") {
+        return Ok(serde_json::json!({ "code": 502, "message": "网易云未返回有效登录凭证" }));
+    }
+    merge_cookies(session.cookies.clone());
+    clear_session();
+    Ok(json)
+}
+
+/// TS `loginByPassword`:密码登录(md5 后再加密传输)。
+pub async fn login_by_password(
+    phone: &str,
+    password: &str,
+    countrycode: &str,
+    extra_cookies: Option<&str>,
+) -> HttpResult<Value> {
+    let mut session =
+        fresh_login_session(Some(phone), Some(countrycode), extra_cookies).await;
+    let body = format!(
+        "{{\"type\":\"0\",\"https\":\"true\",\"phone\":{},\"countrycode\":{},\"password\":{},\"remember\":\"true\",\"secureCaptcha\":\"\"}}",
+        json_quote(phone),
+        json_quote(countrycode),
+        json_quote(&crypto::md5_hex(password))
+    );
+    let json = login_request("w/login/cellphone", &body, &mut session).await?;
+    if code_of(&json) != Some(200) {
+        return Ok(with_friendly_message(json));
+    }
+    if !session.cookies.contains_key("MUSIC_U") && !cookies().contains_key("MUSIC_U") {
+        return Ok(serde_json::json!({ "code": 502, "message": "网易云未返回有效登录凭证" }));
+    }
+    merge_cookies(session.cookies.clone());
+    clear_session();
+    Ok(json)
+}
+
+/// TS `getNeteaseQRKey`:WEAPI `/login/qrcode/unikey`(`{type:'1'}`,useCookies:false)。
+/// 返回 unikey;失败/缺失返回 `None`。
+pub async fn get_qr_key() -> Option<String> {
+    let json = weapi_post_no_cookies("/login/qrcode/unikey", "{\"type\":\"1\"}")
+        .await
+        .ok()?;
+    json.get("unikey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// TS `pollNeteaseQRJson`:WEAPI `/login/qrcode/client/login`(useCookies:false)。
+/// 网络错误按 TS 返回 `{code:-1,message:'网络错误'}` 而不是冒泡。
+pub async fn poll_qr_json(key: &str, extra_cookies: Option<&str>) -> Value {
+    let body = format!("{{\"key\":{},\"type\":\"1\"}}", json_quote(key));
+    match weapi_post_no_cookies("/login/qrcode/client/login", &body).await {
+        Ok(json) => {
+            let _ = extra_cookies; // useCookies=false;extra 仅用于风控验证窗口(见 commands 层 TODO)
+            json
+        }
+        Err(_) => serde_json::json!({ "code": -1, "message": "网络错误" }),
+    }
+}
+
+/// TS `qrStateFromJson`:802 已扫 / 803 成功 / 800 过期 / 801 等待 / 其他错误。
+pub fn qr_state_from_json(json: &Value) -> (&'static str, String) {
+    match code_of(json) {
+        Some(802) => ("scanned", "已扫描,请在手机上确认".to_string()),
+        Some(803) => ("ok", "登录成功".to_string()),
+        Some(800) => ("expired", "二维码已过期".to_string()),
+        Some(801) => ("waiting", "等待扫码...".to_string()),
+        _ => {
+            let message = json
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("状态: {}", code_of(json).unwrap_or(-1)));
+            ("error", message)
+        }
+    }
+}
+
 // ============ Song 归一化(TS songFromNetease 492-510 + searchSongs 512-542) ============
 
 /// TS `songFromNetease`:网易云 v3/搜索原始对象 → 应用统一 Song 形状。
@@ -765,4 +1271,13 @@ pub async fn get_music_comments(song_id: u64, offset: u32, limit: u32, order: &s
     let has_more = json.get("more").and_then(Value::as_bool).unwrap_or(false);
     let total = json.get("total").and_then(Value::as_i64).unwrap_or(0);
     Ok(serde_json::json!({ "total": total, "comments": comments, "hasMore": has_more }))
+}
+
+/// 探测当前环境是否处于网易云风控(-462 要求验证)。
+/// 用于把依赖外部可用性的真机测试改为可跳过,避免把外部风控误报为代码缺陷。
+pub async fn is_risk_control_active() -> bool {
+    match get_song_url(347230, 2).await {
+        Ok(v) => v.get("code").and_then(Value::as_i64) == Some(-462),
+        Err(_) => false,
+    }
 }

@@ -590,11 +590,23 @@ pub async fn api_song_wiki(args: serde_json::Value) -> Result<serde_json::Value,
     }
 }
 
-/// 原通道 `api:sourcePlaylistSongs`(P0 桩)。
+/// api:sourcePlaylistSongs(platform, id) → ok({name,coverUrl,description,creator,
+/// playCount,favCount,songs})(ipc.ts:593-612)。
 #[tauri::command]
-pub fn api_source_playlist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:sourcePlaylistSongs")
+pub async fn api_source_playlist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let fetched = if platform == "qq" {
+        importer::fetch_qq_playlist(&id).await
+    } else {
+        importer::fetch_kugou_playlist(&id).await
+    };
+    match fetched {
+        Ok(pl) => Ok(serde_json::json!({ "ok": true, "data": pl.meta_json() })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 
@@ -860,163 +872,354 @@ pub async fn audio_prepare(
 }
 
 
-// ============================== auth (15 个) ==============================
+// ============================== auth (17 个) ==============================
+//
+// 与 `src/main/ipc.ts` 的 auth 段落一一对应。返回形状:
+// - QR 起:`{imageDataUrl,key}`(失败 `null`)
+// - 轮询:`{status,message}`(status ∈ waiting/scanned/ok/expired/error)
+// - 登录:`{ok,message}`;登出:`true`
+//
+// 凭据落点:内存态(api::{bilibili,netease}) + library.json 结构字段 +
+// 系统凭据管理器(`api::secrets`,Windows 凭据管理器 / 服务名 "BiliMusic")。
 
-/// 原通道 `auth:biliCookieLogin`(P0 桩)。
+/// 原通道 `auth:biliCookieLogin`(rawCookie):粘贴 cookie 登录。
 #[tauri::command]
-pub fn auth_bili_cookie_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:biliCookieLogin")
+pub async fn auth_bili_cookie_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let raw = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(crate::api::auth::bili_cookie_login(&raw).await)
 }
 
-/// 原通道 `auth:biliLogout`(P0 桩)。
+/// 原通道 `auth:biliLogout`。
 #[tauri::command]
 pub fn auth_bili_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("auth:biliLogout")
+    Ok(crate::api::auth::bili_logout())
 }
 
-/// 原通道 `auth:biliQRStart`(P0 桩)。
+/// 原通道 `auth:biliQRStart`。
 #[tauri::command]
-pub fn auth_bili_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn auth_bili_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("auth:biliQRStart")
+    Ok(crate::api::auth::bili_qr_start().await)
 }
 
-/// 原通道 `auth:biliQRPoll`(P0 桩)。
+/// 原通道 `auth:biliQRPoll`(key)。
 #[tauri::command]
-pub fn auth_bili_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:biliQRPoll")
+pub async fn auth_bili_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let key = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if key.is_empty() {
+        return Ok(serde_json::json!({ "status": "error", "message": "缺少扫码 key" }));
+    }
+    Ok(crate::api::auth::bili_qr_poll(&key).await)
 }
 
-/// 原通道 `auth:biliWebLogin`(P0 桩)。
+/// 原通道 `auth:biliWebLogin`。
+///
+/// TODO(P4):Electron 版开一个 `persist:bili-login` 分区的 BrowserWindow 打开
+/// `https://passport.bilibili.com/login`,每 700ms 轮询 `session.cookies.get` 等
+/// `SESSDATA` + `DedeUserID` 齐备后回填。
+/// Tauri 2 等价做法:
+///   1. `tauri::WebviewWindowBuilder::new(app, "bili-login", WebviewUrl::External(...))`
+///      配 `.data_directory(...)`(或 WebView2 的 `userDataFolder`)做持久分区;
+///   2. 用 `tauri_plugin_webview2` / `webview2-com` 的 `ICoreWebView2CookieManager`
+///      读取 HttpOnly cookie(`GetCookies` 同步版会阻塞 UI 线程,须在异步回调里取);
+///   3. 拿到 cookie 串后调 `api::bilibili::finish_bili_login`。
+/// 在 webview-2 cookie-manager 插件接入前,先引导用户走扫码/粘贴 cookie。
 #[tauri::command]
 pub fn auth_bili_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("auth:biliWebLogin")
+    Ok(crate::api::auth::web_login_pending_json())
 }
 
-/// 原通道 `auth:kgLogout`(P0 桩)。
+/// 原通道 `auth:kgLogout`(platform)。
 #[tauri::command]
 pub fn auth_kg_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:kgLogout")
+    let platform = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("normal")
+        .to_string();
+    Ok(crate::api::auth::kg_logout(&platform))
 }
 
-/// 原通道 `auth:kgQRPoll`(P0 桩)。
+/// 原通道 `auth:kgQRPoll`(platform, key)。
 #[tauri::command]
-pub fn auth_kg_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:kgQRPoll")
+pub async fn auth_kg_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array();
+    let platform = arr
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("normal")
+        .to_string();
+    let key = arr
+        .and_then(|a| a.get(1))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if key.is_empty() {
+        return Ok(serde_json::json!({ "status": "error", "message": "缺少扫码 key" }));
+    }
+    Ok(crate::api::auth::kg_qr_poll(&platform, &key).await)
 }
 
-/// 原通道 `auth:kgQRStart`(P0 桩)。
+/// 原通道 `auth:kgQRStart`(platform)。
 #[tauri::command]
-pub fn auth_kg_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:kgQRStart")
+pub async fn auth_kg_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let platform = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("normal")
+        .to_string();
+    Ok(crate::api::auth::kg_qr_start(&platform).await)
 }
 
-/// 原通道 `auth:neCaptcha`(P0 桩)。
+/// 原通道 `auth:neCaptcha`(phone)。
 #[tauri::command]
-pub fn auth_ne_captcha(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:neCaptcha")
+pub async fn auth_ne_captcha(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let phone = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(crate::api::auth::ne_captcha(&phone).await)
 }
 
-/// 原通道 `auth:neLoginCaptcha`(P0 桩)。
+/// 原通道 `auth:neLoginCaptcha`(phone, captcha)。
 #[tauri::command]
-pub fn auth_ne_login_captcha(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:neLoginCaptcha")
+pub async fn auth_ne_login_captcha(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array();
+    let phone = arr
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let captcha = arr
+        .and_then(|a| a.get(1))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(crate::api::auth::ne_login_captcha(&phone, &captcha).await)
 }
 
-/// 原通道 `auth:neLoginPassword`(P0 桩)。
+/// 原通道 `auth:neLoginPassword`(phone, password)。
 #[tauri::command]
-pub fn auth_ne_login_password(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:neLoginPassword")
+pub async fn auth_ne_login_password(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array();
+    let phone = arr
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let password = arr
+        .and_then(|a| a.get(1))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(crate::api::auth::ne_login_password(&phone, &password).await)
 }
 
-/// 原通道 `auth:neLogout`(P0 桩)。
+/// 原通道 `auth:neLogout`。
 #[tauri::command]
 pub fn auth_ne_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("auth:neLogout")
+    Ok(crate::api::auth::ne_logout())
 }
 
-/// 原通道 `auth:neQRStart`(P0 桩)。
+/// 原通道 `auth:neQRStart`。
 #[tauri::command]
-pub fn auth_ne_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn auth_ne_qrstart(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("auth:neQRStart")
+    Ok(crate::api::auth::ne_qr_start().await)
 }
 
-/// 原通道 `auth:neQRPoll`(P0 桩)。
+/// 原通道 `auth:neQRPoll`(key)。
 #[tauri::command]
-pub fn auth_ne_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:neQRPoll")
+pub async fn auth_ne_qrpoll(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let key = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if key.is_empty() {
+        return Ok(serde_json::json!({ "status": "error", "message": "缺少扫码 key" }));
+    }
+    Ok(crate::api::auth::ne_qr_poll(&key).await)
 }
 
-/// 原通道 `auth:neWebLogin`(P0 桩)。
+/// 原通道 `auth:neWebLogin`(内嵌登录窗待接入,见 `auth_bili_web_login` 的 TODO)。
 #[tauri::command]
 pub fn auth_ne_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("auth:neWebLogin")
+    Ok(crate::api::auth::web_login_pending_json())
 }
 
-/// 原通道 `auth:qqLogout`(P0 桩)。
+/// 原通道 `auth:qqLogout`。
 #[tauri::command]
 pub fn auth_qq_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("auth:qqLogout")
+    Ok(crate::api::auth::qq_logout())
 }
 
-/// 原通道 `auth:qqWebLogin`(P0 桩)。
+/// 原通道 `auth:qqWebLogin`(kind: 'qq' | 'wx')。
+///
+/// QQ 音乐只能靠 ptlogin 网页登录(没有可用的扫码协议),因此本通道完全依赖内嵌窗口,
+/// 与 bili/netease 的 web-login 一样留待 P4 接入 webview-2 cookie manager。
+/// 详见 `auth_bili_web_login` 的 TODO;QQ 额外注意:开窗前必须清空
+/// `persist:qq-login` 分区,否则上次的 `qm_keyst` 会让"微信登录"直接复用 QQ 账号。
 #[tauri::command]
 pub fn auth_qq_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("auth:qqWebLogin")
+    let _kind = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("qq");
+    Ok(crate::api::auth::web_login_pending_json())
 }
 
 
 // ============================== bili (5 个) ==============================
 
-/// 原通道 `bili:favPage`(P0 桩)。
+/// bili:favPage(folderId, page) → {songs,total,hasMore}(直接返回,不包 ApiResponse)
 #[tauri::command]
-pub fn bili_fav_page(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("bili:favPage")
+pub async fn bili_fav_page(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let folder_id = arr.first().and_then(|v| v.as_u64()).unwrap_or(0);
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    Ok(crate::api::importer::bili_favorite_resources_paged(
+        folder_id, page, 20,
+    )
+    .await)
 }
 
-/// 原通道 `bili:favFolders`(P0 桩)。
+/// bili:favFolders() → [{id,title,coverUrl?,songCount}](直接返回;出错为 [])
 #[tauri::command]
-pub fn bili_fav_folders(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn bili_fav_folders(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("bili:favFolders")
+    Ok(serde_json::Value::Array(
+        crate::api::importer::bili_favorite_folders().await,
+    ))
 }
 
-/// 原通道 `bili:historyPage`(P0 桩)。
+/// bili:historyPage(max, viewAt) → {songs,nextMax,nextViewAt,hasMore,notLoggedIn,error?}
+/// (直接返回,不包 ApiResponse)
 #[tauri::command]
-pub fn bili_history_page(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("bili:historyPage")
+pub async fn bili_history_page(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let max = arr.first().and_then(|v| v.as_str()).unwrap_or("0").to_string();
+    let view_at = arr
+        .get(1)
+        .and_then(|v| v.as_str())
+        .unwrap_or("0")
+        .to_string();
+    Ok(crate::api::importer::bili_watch_history_page(&max, &view_at, 20)
+        .await
+        .to_json())
 }
 
-/// 原通道 `bili:importFav`(P0 桩)。
+/// bili:importFav(folderId, folderName) → Playlist | null(直接返回,不包 ApiResponse)
 #[tauri::command]
-pub fn bili_import_fav(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("bili:importFav")
+pub async fn bili_import_fav(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let folder_id = arr.first().and_then(|v| v.as_u64()).unwrap_or(0);
+    let folder_name = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // 查重兜底:同一收藏夹只导入一次,已导入过直接返回已有歌单
+    if let Some(existing) =
+        importer::find_imported_playlist("bili", &folder_id.to_string(), Some(&folder_name))
+    {
+        return Ok(existing);
+    }
+    let (songs, _complete) = importer::bili_favorite_resources(folder_id).await;
+    if songs.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    importer::upsert_songs(&songs);
+    let description = format!("B站收藏夹导入 · {}首", songs.len());
+    let cover = importer::first_song_cover(&songs);
+    Ok(importer::create_imported_playlist(
+        &folder_name,
+        &description,
+        &songs,
+        cover.as_deref(),
+        &[
+            ("favoriteFolderId", serde_json::json!(folder_id)),
+            (
+                "favoriteFolderName",
+                serde_json::Value::String(folder_name.clone()),
+            ),
+            ("sourcePlatform", serde_json::json!("bili")),
+            (
+                "sourceId",
+                serde_json::Value::String(folder_id.to_string()),
+            ),
+        ],
+    ))
 }
 
-/// 原通道 `bili:importHistory`(P0 桩)。
+/// bili:importHistory() → ok({id,count}) / {ok:false,error}(ipc.ts:1313-1335)
 #[tauri::command]
-pub fn bili_import_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn bili_import_history(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
     let _ = args;
-    stub("bili:importHistory")
+    let ok = |data: serde_json::Value| Ok(serde_json::json!({ "ok": true, "data": data }));
+    let refuse = |msg: &str| Ok(serde_json::json!({ "ok": false, "error": msg }));
+
+    // 已存在则直接同步,避免建重复歌单
+    let existing = crate::store::get_library()
+        .get("playlists")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .find(|p| p.get("biliHistory").and_then(|v| v.as_bool()) == Some(true))
+                .cloned()
+        });
+    if let Some(existing) = existing {
+        match importer::sync_one_playlist(&existing).await {
+            Err(e) => refuse(&e),
+            Ok(importer::SyncOutcome::Refused(msg)) => refuse(&msg),
+            Ok(importer::SyncOutcome::Ok { total, .. }) => ok(serde_json::json!({
+                "id": existing.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                "count": total,
+            })),
+        }
+    } else {
+        let r = importer::bili_watch_history(3).await;
+        if r.not_logged_in {
+            return refuse("请先在「设置 → 账号」中登录哔哩哔哩");
+        }
+        if r.songs.is_empty() {
+            return refuse("没有获取到播放记录(或记录为空)");
+        }
+        importer::upsert_songs(&r.songs);
+        let description = format!("B站播放记录导入 · {}首", r.songs.len());
+        let cover = importer::first_song_cover(&r.songs);
+        let pl = importer::create_imported_playlist(
+            "B站播放记录",
+            &description,
+            &r.songs,
+            cover.as_deref(),
+            &[("biliHistory", serde_json::Value::Bool(true))],
+        );
+        let count = r.songs.len();
+        ok(serde_json::json!({
+            "id": pl.get("id").cloned().unwrap_or(serde_json::Value::Null),
+            "count": count,
+        }))
+    }
 }
 
 /// 原通道 `bili:reportWatch`(P0 桩)。
@@ -1289,18 +1492,67 @@ pub fn float_state(app: tauri::AppHandle, args: serde_json::Value) -> Result<Val
 
 // ============================== kugou (2 个) ==============================
 
-/// 原通道 `kugou:importPlaylist`(P0 桩)。
+/// kugou:importPlaylist(platform, id, name) → Playlist | null(直接返回,不包 ApiResponse)
 #[tauri::command]
-pub fn kugou_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("kugou:importPlaylist")
+pub async fn kugou_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("normal");
+    let platform = if platform == "concept" { "concept" } else { "normal" };
+    let id = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let name = arr.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // 查重兜底:normal/concept 归同一酷狗家族
+    let dedupe_platform = if platform == "concept" { "kugou-concept" } else { "kugou" };
+    if let Some(existing) = importer::find_imported_playlist(dedupe_platform, &id, Some(&name)) {
+        return Ok(existing);
+    }
+    let linked = if id.starts_with("collection_") {
+        importer::fetch_kugou_collection_playlist(&id, None).await?
+    } else {
+        importer::fetch_kugou_playlist(&id).await?
+    };
+    if linked.songs.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    importer::upsert_songs(&linked.songs);
+    let description = if platform == "concept" {
+        "酷狗概念版歌单导入"
+    } else {
+        "酷狗歌单导入"
+    };
+    let cover = if linked.cover_url.is_empty() {
+        importer::first_song_cover(&linked.songs)
+    } else {
+        Some(linked.cover_url.clone())
+    };
+    Ok(importer::create_imported_playlist(
+        &name,
+        description,
+        &linked.songs,
+        cover.as_deref(),
+        &[
+            (
+                "kugouPlaylistId",
+                serde_json::Value::String(linked.playlist_id.clone()),
+            ),
+            ("sourcePlatform", serde_json::json!(dedupe_platform)),
+            (
+                "sourceId",
+                serde_json::Value::String(linked.playlist_id.clone()),
+            ),
+        ],
+    ))
 }
 
-/// 原通道 `kugou:userPlaylists`(P0 桩)。
+/// kugou:userPlaylists(platform) → ok(KugouUserPlaylistBrief[])(ipc.ts:2021)
 #[tauri::command]
-pub fn kugou_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("kugou:userPlaylists")
+pub async fn kugou_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("normal").to_string();
+    match crate::api::importer::kugou_user_playlists(&platform).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 
@@ -1450,11 +1702,64 @@ pub fn library_get_favorites(
     Ok(crate::store::get_favorites())
 }
 
-/// 原通道 `library:importSourcePlaylist`(P0 桩)。
+/// library:importSourcePlaylist(platform, id, name?) → ok({id,name,count})
+/// (ipc.ts:644-670;查重命中直接返回已有歌单)
 #[tauri::command]
-pub fn library_import_source_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:importSourcePlaylist")
+pub async fn library_import_source_playlist(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let name = arr
+        .get(2)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    // 查重兜底:同一来源歌单只导入一次
+    if let Some(existing) = importer::find_imported_playlist(&platform, &id, name.as_deref()) {
+        return Ok(serde_json::json!({
+            "ok": true,
+            "data": importer::existing_playlist_summary(&existing),
+        }));
+    }
+    let fetched = if platform == "qq" {
+        importer::fetch_qq_playlist(&id).await
+    } else {
+        importer::fetch_kugou_playlist(&id).await
+    };
+    let pl = match fetched {
+        Ok(pl) => pl,
+        Err(e) => return Ok(serde_json::json!({ "ok": false, "error": e })),
+    };
+    if pl.songs.is_empty() {
+        return Ok(serde_json::json!({ "ok": false, "error": "歌单内容为空或不可访问" }));
+    }
+    importer::upsert_songs(&pl.songs);
+    let platform_text = if platform == "qq" { "QQ音乐" } else { "酷狗" };
+    let pl_name = name.unwrap_or_else(|| pl.name.clone());
+    let cover = if pl.cover_url.is_empty() {
+        importer::first_song_cover(&pl.songs)
+    } else {
+        Some(pl.cover_url.clone())
+    };
+    let created = importer::create_imported_playlist(
+        &pl_name,
+        &format!("{platform_text}导入"),
+        &pl.songs,
+        cover.as_deref(),
+        &[
+            ("sourcePlatform", serde_json::json!(platform)),
+            ("sourceId", serde_json::Value::String(id.clone())),
+        ],
+    );
+    Ok(serde_json::json!({
+        "ok": true,
+        "data": importer::existing_playlist_summary(&created),
+    }))
 }
 
 /// library:removeFromPlaylist(playlistId, songId) → Playlist[]
@@ -1509,11 +1814,34 @@ pub fn library_set_setting(args: serde_json::Value) -> Result<serde_json::Value,
     Ok(settings)
 }
 
-/// 原通道 `library:syncPlaylist`(P0 桩)。
+/// library:syncPlaylist(playlistId) → ok({added,removed,total}) / {ok:false,error}
+/// (ipc.ts:1337-1345;歌单不存在时 `{ok:false,error:'歌单不存在'}`)
 #[tauri::command]
-pub fn library_sync_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("library:syncPlaylist")
+pub async fn library_sync_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let playlist_id = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let pl = crate::store::get_library()
+        .get("playlists")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(playlist_id.as_str()))
+                .cloned()
+        });
+    let Some(pl) = pl else {
+        return Ok(serde_json::json!({ "ok": false, "error": "歌单不存在" }));
+    };
+    match importer::sync_one_playlist(&pl).await {
+        Ok(importer::SyncOutcome::Ok { added, removed, total }) => Ok(serde_json::json!({
+            "ok": true,
+            "data": { "added": added, "removed": removed, "total": total },
+        })),
+        Ok(importer::SyncOutcome::Refused(msg)) => {
+            Ok(serde_json::json!({ "ok": false, "error": msg }))
+        }
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 /// library:toggleFavorite(song) → {favorited}
@@ -1567,11 +1895,36 @@ pub fn lyrics_set_song_offset(args: serde_json::Value) -> Result<serde_json::Val
 
 // ============================== netease (3 个) ==============================
 
-/// 原通道 `netease:importPlaylist`(P0 桩)。
+/// netease:importPlaylist(id, name) → Playlist | null(直接返回,不包 ApiResponse;
+/// 拉取失败直接抛出,渲染层 catch 显示)(ipc.ts:1382-1399)
 #[tauri::command]
-pub fn netease_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("netease:importPlaylist")
+pub async fn netease_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr.first().and_then(|v| v.as_u64()).unwrap_or(0);
+    let name = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // 查重兜底:已导入过(按来源 id)直接返回已有歌单
+    if let Some(existing) = importer::find_imported_playlist("netease", &id.to_string(), Some(&name))
+    {
+        return Ok(existing);
+    }
+    let songs = importer::netease_playlist_songs(id).await?;
+    if songs.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    importer::upsert_songs(&songs);
+    let cover = importer::first_song_cover(&songs);
+    Ok(importer::create_imported_playlist(
+        &name,
+        "网易云歌单导入",
+        &songs,
+        cover.as_deref(),
+        &[
+            ("neteasePlaylistId", serde_json::json!(id)),
+            ("sourcePlatform", serde_json::json!("netease")),
+            ("sourceId", serde_json::Value::String(id.to_string())),
+        ],
+    ))
 }
 
 /// 原通道 `netease:scrobble`(P0 桩)。
@@ -1581,11 +1934,32 @@ pub fn netease_scrobble(args: serde_json::Value) -> Result<serde_json::Value, St
     stub("netease:scrobble")
 }
 
-/// 原通道 `netease:userPlaylists`(P0 桩)。
+/// netease:userPlaylists() → ok([]) / ok([{id,name,coverUrl?,count}])(ipc.ts:1373-1380)
 #[tauri::command]
-pub fn netease_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn netease_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
     let _ = args;
-    stub("netease:userPlaylists")
+    match importer::netease_account().await {
+        Ok(None) => Ok(serde_json::json!({ "ok": true, "data": [] })),
+        Ok(Some(acct)) => {
+            let user_id = acct
+                .get("userId")
+                .map(|v| match v {
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::String(s) => s.clone(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            if user_id.is_empty() {
+                return Ok(serde_json::json!({ "ok": true, "data": [] }));
+            }
+            match importer::netease_user_playlists(&user_id).await {
+                Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+                Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+            }
+        }
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 /// 原通道 `netease:playRecord`(P0 桩)。
@@ -1621,11 +1995,67 @@ pub fn playback_save_resume(args: serde_json::Value) -> Result<serde_json::Value
 
 // ============================== playlist (1 个) ==============================
 
-/// 原通道 `playlist:importByLink`(P0 桩)。
+/// playlist:importByLink(link) → ok({id,name,count})(ipc.ts:1347-1371)
 #[tauri::command]
-pub fn playlist_import_by_link(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("playlist:importByLink")
+pub async fn playlist_import_by_link(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::{importer, link_import};
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let link = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let linked = match link_import::fetch_playlist_by_link(&link).await {
+        Ok(l) => l,
+        Err(e) => return Ok(serde_json::json!({ "ok": false, "error": e })),
+    };
+    // 查重兜底:同一来源歌单只导入一次
+    if let Some(existing) =
+        importer::find_imported_playlist(&linked.platform, &linked.playlist_id, Some(&linked.name))
+    {
+        return Ok(serde_json::json!({
+            "ok": true,
+            "data": importer::existing_playlist_summary(&existing),
+        }));
+    }
+    importer::upsert_songs(&linked.songs);
+    let platform_text = match linked.platform.as_str() {
+        "netease" => "网易云",
+        "qq" => "QQ音乐",
+        _ => "酷狗",
+    };
+    // 回填来源 id → 分类展示与「同步」都靠它
+    let mut fields: Vec<(&str, serde_json::Value)> = vec![
+        ("sourcePlatform", serde_json::json!(linked.platform)),
+        (
+            "sourceId",
+            serde_json::Value::String(linked.playlist_id.clone()),
+        ),
+    ];
+    match linked.platform.as_str() {
+        "netease" => {
+            if let Ok(n) = linked.playlist_id.parse::<u64>() {
+                fields.push(("neteasePlaylistId", serde_json::json!(n)));
+            }
+        }
+        "qq" => {
+            if let Ok(n) = linked.playlist_id.parse::<u64>() {
+                fields.push(("qqPlaylistId", serde_json::json!(n)));
+            }
+        }
+        _ => fields.push((
+            "kugouPlaylistId",
+            serde_json::Value::String(linked.playlist_id.clone()),
+        )),
+    }
+    let cover = importer::first_song_cover(&linked.songs);
+    let pl = importer::create_imported_playlist(
+        &linked.name,
+        &format!("{platform_text}链接导入"),
+        &linked.songs,
+        cover.as_deref(),
+        &fields,
+    );
+    Ok(serde_json::json!({
+        "ok": true,
+        "data": importer::existing_playlist_summary(&pl),
+    }))
 }
 
 
@@ -1683,11 +2113,38 @@ pub fn qishui_user_playlists(args: serde_json::Value) -> Result<serde_json::Valu
 
 // ============================== qq (4 个) ==============================
 
-/// 原通道 `qq:importPlaylist`(P0 桩)。
+/// qq:importPlaylist(id, name) → Playlist | null(直接返回,不包 ApiResponse;
+/// 失败直接抛)(ipc.ts:1408-1425)
 #[tauri::command]
-pub fn qq_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("qq:importPlaylist")
+pub async fn qq_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr.first().and_then(|v| v.as_u64()).unwrap_or(0);
+    let name = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if let Some(existing) = importer::find_imported_playlist("qq", &id.to_string(), Some(&name)) {
+        return Ok(existing);
+    }
+    let linked = importer::fetch_qq_playlist(&id.to_string()).await?;
+    if linked.songs.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    importer::upsert_songs(&linked.songs);
+    let cover = if linked.cover_url.is_empty() {
+        importer::first_song_cover(&linked.songs)
+    } else {
+        Some(linked.cover_url.clone())
+    };
+    Ok(importer::create_imported_playlist(
+        &name,
+        "QQ音乐歌单导入",
+        &linked.songs,
+        cover.as_deref(),
+        &[
+            ("qqPlaylistId", serde_json::json!(id)),
+            ("sourcePlatform", serde_json::json!("qq")),
+            ("sourceId", serde_json::Value::String(id.to_string())),
+        ],
+    ))
 }
 
 /// 原通道 `qq:recentPlay`(P0 桩)。
@@ -1704,11 +2161,14 @@ pub fn qq_report_recently(args: serde_json::Value) -> Result<serde_json::Value, 
     stub("qq:reportRecently")
 }
 
-/// 原通道 `qq:userPlaylists`(P0 桩)。
+/// qq:userPlaylists() → ok([{id,name,coverUrl,count}])(ipc.ts:1401-1406)
 #[tauri::command]
-pub fn qq_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn qq_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("qq:userPlaylists")
+    match crate::api::importer::qq_user_playlists().await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 

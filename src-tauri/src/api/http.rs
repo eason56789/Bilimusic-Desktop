@@ -195,3 +195,16 @@ pub fn form_urlencode(s: &str) -> String {
     }
     out
 }
+
+/// 封面代理 URL(与 media::protocol::cover_proxy_url 同语义的轻量版)。
+/// api 层不依赖 media 模块,以免测试以  独立挂载时缺模块编不过。
+pub fn cover_proxy_url(cover: Option<&str>) -> Option<String> {
+    let cover = cover?;
+    if cover.is_empty() {
+        return None;
+    }
+    if cover.starts_with("bmedia://") || cover.starts_with("data:") {
+        return Some(cover.to_string());
+    }
+    Some(format!("bmedia://img/?url={}", form_urlencode(cover)))
+}

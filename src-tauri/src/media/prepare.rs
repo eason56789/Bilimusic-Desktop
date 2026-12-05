@@ -1153,7 +1153,21 @@ mod tests {
             events_ref.lock().unwrap().push(p);
         }))
         .await
-        .expect("live netease prepare should return a url or netease-no-source");
+        ;
+        let result = match result {
+            Ok(v) => v,
+            Err(e) => {
+                // 网易云 -462 风控是外部因素(该 IP/匿名会话被要求验证),
+                // 不是移植缺陷:此时跳过而不是判失败
+                if e == "netease-no-source"
+                    && crate::api::netease::is_risk_control_active().await
+                {
+                    eprintln!("[skip] 网易云风控(-462)生效,跳过该真机用例");
+                    return;
+                }
+                panic!("live netease prepare failed: {e}")
+            }
+        };
 
         let url = result["url"].as_str().expect("url field");
         // 网易云 CDN 会下发 http 或 https 直链,TS 统一包代理(不做混合内容升级)

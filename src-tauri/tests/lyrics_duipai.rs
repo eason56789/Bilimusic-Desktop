@@ -37,6 +37,9 @@ pub mod netease_lyric;
 
 use serde_json::{Value, from_str};
 
+/// 网易云 -462 风控(外部因素)探测:命中时跳过依赖它的真机断言。
+async fn netease_risk_guard() -> bool { netease::is_risk_control_active().await }
+
 use bilimusic_lib::api::lyrics::{has_rich_timing, merge_translation, parse_lrc, parse_yrc, pick_lines};
 use bilimusic_lib::api::qq_lyrics::{
     decrypt_qrc_payload, extract_lyric_content, parse_qrc, qrc_decrypt, qrc_inflate,
@@ -379,6 +382,7 @@ static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[tokio::test]
 async fn live_netease_lyric_347230() {
+    if netease_risk_guard().await { eprintln!("[skip] 网易云风控生效"); return; }
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ly = bilimusic_lib::api::netease_lyric::get_netease_lyric(347230)
         .await
@@ -401,6 +405,7 @@ async fn live_netease_lyric_347230() {
 
 #[tokio::test]
 async fn live_netease_lyrics_result_347230() {
+    if netease_risk_guard().await { eprintln!("[skip] 网易云风控生效"); return; }
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let result = bilimusic_lib::api::lyrics::get_netease_lyrics_result(347230, "晴天")
         .await
