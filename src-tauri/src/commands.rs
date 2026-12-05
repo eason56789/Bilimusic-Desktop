@@ -688,10 +688,45 @@ pub fn app_restore_backup(args: serde_json::Value) -> Result<serde_json::Value, 
 
 /// P0 实装(原通道 `app:setWindowEffect`):no-op 返回 true(窗口材质 vibrancy P4 再接)。
 #[tauri::command]
-pub fn app_set_window_effect(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
+pub fn app_set_window_effect(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let effect = arr.first().and_then(|v| v.as_str()).unwrap_or("acrylic");
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(serde_json::json!(false));
+    };
+    apply_window_effect(&win, effect);
     Ok(serde_json::json!(true))
 }
+
+/// 应用窗口背景材质(Electron backgroundMaterial 的等价实现):
+/// none = 纯色底;mica = Win11 云母;acrylic(默认) = 亚克力。
+#[cfg(target_os = "windows")]
+pub fn apply_window_effect(win: &tauri::WebviewWindow, effect: &str) {
+    use window_vibrancy::{apply_acrylic, apply_mica};
+    // 切换前先清掉上一次的材质
+    let _ = window_vibrancy::clear_acrylic(win);
+    let _ = window_vibrancy::clear_mica(win);
+    match effect {
+        "none" => {}
+        "mica" => {
+            if apply_mica(win, None).is_err() {
+                let _ = apply_acrylic(win, Some((20, 20, 20, 125)));
+            }
+        }
+        _ => {
+            if apply_acrylic(win, Some((20, 20, 20, 125))).is_err() {
+                let _ = apply_mica(win, None);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_window_effect(_win: &tauri::WebviewWindow, _effect: &str) {}
 
 /// P0 实装(原通道 `app:version`):版本信息。electron 字段名保留以兼容渲染层,值改 tauri。
 #[tauri::command]
@@ -1519,9 +1554,26 @@ pub fn window_close(
 
 /// 原通道 `window:closeDecide`(P0 桩)。
 #[tauri::command]
-pub fn window_close_decide(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("window:closeDecide")
+pub fn window_close_decide(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let action = arr.first().and_then(|v| v.as_str()).unwrap_or("cancel");
+    match action {
+        "quit" => {
+            crate::commands::flush_store();
+            app.exit(0);
+        }
+        "tray" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.hide();
+            }
+        }
+        _ => { /* cancel:保持打开 */ }
+    }
+    Ok(Value::Bool(true))
 }
 
 /// P0 实装(原通道 `window:isFullscreen`):返回 main 窗口全屏状态。

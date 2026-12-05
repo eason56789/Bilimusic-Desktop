@@ -85,13 +85,16 @@
 - [ ] 登出清除站点数据
 
 ## P4 窗口/系统集成
-- [ ] 悬浮歌词窗（transparent/alwaysOnTop floating/skipTaskbar/无边框 + 120ms 光标轮询 + 锁定热区 + set_ignore_cursor_events + 边界夹取 + fitWidth + bounds v2 迁移）
+- [ ] 悬浮歌词窗（下一批）（transparent/alwaysOnTop floating/skipTaskbar/无边框 + 120ms 光标轮询 + 锁定热区 + set_ignore_cursor_events + 边界夹取 + fitWidth + bounds v2 迁移）
 - [ ] 悬浮设置菜单窗（300×352 + 1200ms 离开自动关）+ float:menu* 事件组
 - [ ] float:show/state/control/openMain/setBounds/fitWidth/resetBounds
 - [ ] 托盘（首 hide 时创建、菜单、click 唤回）
 - [ ] close-behavior 状态机（quit/tray/ask + window:closeAsk/closeDecide）
 - [ ] window:minimize/maximizeToggle/close/toggleFullscreen/isFullscreen/setFullscreen
-- [ ] Mica/Acrylic（window-vibrancy）+ windowSetEffect + 主题联动（dark/light/system）
+- [x] Mica/Acrylic（window-vibrancy）+ windowSetEffect（真机三档切换 + 浅色半透视觉确认）
+- [x] 托盘（打开主窗口/退出/左键唤回）+ single-instance（二次启动聚焦）
+- [x] close-ask 状态机（quit/tray/ask + window:closeAsk 事件 + closeDecide）
+- [ ] 主题联动（set_theme light/dark/system）
 - [ ] download:add/cancel/removeRecord/clear/openDir/chooseDir/openFile + 3 并发队列 + dl:update + stale 处理
 - [ ] single-instance（二次启动聚焦）
 - [ ] disguise:*（COM lnk + PrivateExtractIcons + PNG→ICO，去掉 PowerShell）

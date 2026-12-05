@@ -14,6 +14,15 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 单实例必须在最前注册:第二实例启动时聚焦已有窗口后退出
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            use tauri::Manager;
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         .invoke_handler(tauri::generate_handler![
             // api (34)
             api_artist_detail,
@@ -194,14 +203,98 @@ pub fn run() {
             // 曲库持久化初始化(library.json 读写;原 Electron 布局 %APPDATA%/BiliMusic)
             store::init(data_dir.clone())?;
             media::cache::init(data_dir)?;
+            // 启动应用窗口材质(Mica/Acrylic)
+            if let Some(win) = app.get_webview_window("main") {
+                let effect = crate::store::get_settings()
+                    .get("windowEffect")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("acrylic")
+                    .to_string();
+                crate::commands::apply_window_effect(&win, &effect);
+            }
+            // 托盘(隐藏到后台后可唤回)
+            setup_tray(app.handle())?;
             Ok(())
         })
-        // 退出时强制落盘(防抖窗口内未写盘的变更不丢)
-        .on_window_event(|_w, ev| {
-            if let tauri::WindowEvent::Destroyed = ev {
-                crate::commands::flush_store();
+        // 关闭拦截(对齐 Electron closeBehavior: ask / tray / quit)
+        .on_window_event(|window, ev| {
+            match ev {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let behavior = crate::store::get_settings()
+                        .get("closeBehavior")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("ask")
+                        .to_string();
+                    match behavior.as_str() {
+                        "quit" => {
+                            crate::commands::flush_store();
+                        }
+                        "tray" => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                        _ => {
+                            // ask:阻止关闭,通知渲染层弹窗决定
+                            api.prevent_close();
+                            use tauri::Emitter;
+                            let _ = window.emit("window:closeAsk", ());
+                        }
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    crate::commands::flush_store();
+                }
+                _ => {}
             }
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// 托盘图标 + 菜单(打开主窗口 / 退出),与 Electron 版一致。
+fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    use tauri::Manager;
+
+    let open = MenuItem::with_id(app, "open", "打开主窗口", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .ok_or_else(|| tauri::Error::AssetNotFound("default window icon".into()))?;
+    TrayIconBuilder::with_id("main-tray")
+        .icon(icon)
+        .tooltip("BiliMusic 正在后台运行")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            "quit" => {
+                crate::commands::flush_store();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let tauri::tray::TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Left,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
 }
