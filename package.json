@@ -3,19 +3,17 @@
   "productName": "BiliMusic",
   "version": "2.0.0-alpha.0",
   "description": "基于哔哩哔哩与网易云音乐的音乐播放器 - 桌面版 (Fluent UI)",
-  "main": "out/main/index.js",
   "author": "BiliMusic",
   "license": "MIT",
   "private": true,
   "scripts": {
-    "dev": "electron-vite dev",
     "dev:web": "vite",
     "build:web": "vite build",
-    "build": "electron-vite build",
     "tauri": "tauri",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "start": "electron-vite preview",
-    "dist": "electron-vite build && electron-builder --win"
+    "typecheck": "tsc --noEmit -p tsconfig.web.json",
+    "dev:tauri": "tauri dev --config src-tauri/tauri.dev.conf.json",
+    "build:tauri": "tauri build",
+    "bundle:win": "tauri build --bundles nsis"
   },
   "dependencies": {
     "@chenglou/pretext": "^1.0.0",
@@ -25,8 +23,6 @@
     "framer-motion": "^13.5.1",
     "lucide-react": "^1.66.0",
     "pixi.js": "^8.22.0",
-    "qishui-music-api": "^0.2.2",
-    "qrcode": "^1.5.4",
     "tailwindcss": "^4.3.3",
     "three": "^0.185.1",
     "zustand": "^5.0.3"
@@ -35,15 +31,11 @@
     "@fluentui/react-components": "^9.0.0",
     "@fluentui/react-icons": "^2.0.270",
     "@types/node": "^22.10.0",
-    "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.3.4",
     "@tauri-apps/cli": "^2.9.0",
-    "electron": "^38.2.0",
-    "electron-builder": "^25.1.8",
-    "electron-vite": "^3.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^5.7.2",
@@ -52,38 +44,5 @@
   "allowScripts": {
     "electron@38.8.6": true,
     "esbuild@0.25.12": true
-  },
-  "build": {
-    "appId": "com.bilimusic.desktop",
-    "productName": "BiliMusic",
-    "directories": {
-      "output": "release4"
-    },
-    "files": [
-      "out/**/*",
-      "package.json",
-      "build/icon.ico",
-      "build/icon.png"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/disguise",
-        "to": "disguise"
-      }
-    ],
-    "asar": true,
-    "win": {
-      "icon": "build/icon.ico",
-      "target": [
-        "nsis"
-      ],
-      "artifactName": "${productName}-${version}-setup.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "shortcutName": "BiliMusic"
-    }
   }
 }

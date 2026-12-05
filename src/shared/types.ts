@@ -1100,11 +1100,15 @@ export interface DesktopApi {
   /** 主窗口接收菜单设置变更 */
   onFloatMenuSet(cb: (p: { key: string; value: unknown }) => void): () => void
   // ===== 听歌识别 =====
-  /** 枚举可捕获系统音频的桌面源(Windows loopback) */
+  /** 枚举可捕获系统音频的桌面源(Tauri 固定返回单个虚拟回环源) */
   desktopSources(): Promise<{ id: string; name: string }[]>
-  /** 发起识别:WAV 字节 → 歌名/歌手(未配置 token 时抛可读错误) */
-  recognizeAudio(wav: ArrayBuffer): Promise<RecognizedSong>
-  /** AudD API token 读写(设置页) */
+  /**
+   * 发起识别:采集系统回环并交给 AudD,返回歌名/歌手(未配置 token 时抛可读错误)。
+   * - 传 `{ seconds: N }`(首选):由 Rust 侧 WASAPI 回环录 N 秒;
+   * - 传 `ArrayBuffer`(旧契约,过渡期兼容):渲染层已采集好的 WAV。
+   */
+  recognizeAudio(input: { seconds: number } | ArrayBuffer): Promise<RecognizedSong>
+  /** AudD API token 读写(设置页;凭据管理器存储) */
   getRecognizeToken(): Promise<string>
   setRecognizeToken(token: string): Promise<void>
   // ===== 快捷方式伪装 =====

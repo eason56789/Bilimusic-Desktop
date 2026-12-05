@@ -315,11 +315,11 @@ pub async fn api_find_artist(args: serde_json::Value) -> Result<serde_json::Valu
     }
 }
 
-/// 原通道 `api:getRecognizeToken`(P0 桩)。
+/// 原通道 `api:getRecognizeToken`:读取 AudD token(凭据管理器优先,兼容旧明文)。
 #[tauri::command]
 pub fn api_get_recognize_token(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("api:getRecognizeToken")
+    Ok(serde_json::Value::String(crate::api::recognize::get_token()))
 }
 
 /// api:kugouArtistSongs(artistId) → ok(Song[])。TS getKugouArtistSongs(artistId, 1, 50)。
@@ -520,18 +520,70 @@ pub async fn api_qq_search_playlists(args: serde_json::Value) -> Result<serde_js
     }
 }
 
-/// 原通道 `api:recognizeAudio`(P0 桩)。
+/// 原通道 `api:recognizeAudio`:采集系统回环 → AudD 识别。
+///
+/// 位置参数 `args[0]` 支持两种形态(兼容渲染层迁移):
+/// - `{"seconds": N}`(新首选):Rust 侧直接 WASAPI 回环录 N 秒;
+/// - 字节数组(旧契约):渲染层已采集好的 WAV(过渡期)。
 #[tauri::command]
-pub fn api_recognize_audio(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:recognizeAudio")
+pub async fn api_recognize_audio(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    // 总开关兜底(与 Electron ipc.ts 一致):关闭时直接抛错,防止绕过设置发起识别。
+    if crate::store::get_settings()
+        .get("songRecognizeEnabled")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+    {
+        return Err("听歌识别已在设置中关闭".to_string());
+    }
+
+    let first = args
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+
+    // 旧契约:args[0] 是字节数组 → 直接用;否则按 {"seconds":N} 采集。
+    let wav: Vec<u8> = if let Some(arr) = first.as_array() {
+        let mut bytes = Vec::with_capacity(arr.len());
+        for v in arr {
+            match v.as_u64() {
+                Some(n) if n <= 255 => bytes.push(n as u8),
+                _ => return Err("api:recognizeAudio 收到的音频数据不合法".to_string()),
+            }
+        }
+        if bytes.is_empty() {
+            return Err("api:recognizeAudio 收到的音频数据为空".to_string());
+        }
+        bytes
+    } else {
+        let seconds = first
+            .get("seconds")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(8.0) as f32;
+        let wav = tokio::task::spawn_blocking(move || crate::audio_capture::record_loopback(seconds))
+            .await
+            .map_err(|e| format!("采集系统声音失败(任务异常): {e}"))??;
+        // 静音检测:与 Electron 版一致,没声音就没必要发请求
+        let (peak, _rms) = crate::audio_capture::wav_peak_rms(&wav);
+        if peak < 0.005 {
+            return Err("没有检测到系统声音:请先播放音乐,再点识别".to_string());
+        }
+        wav
+    };
+
+    crate::api::recognize::recognize_wav(&wav).await
 }
 
-/// 原通道 `api:setRecognizeToken`(P0 桩)。
+/// 原通道 `api:setRecognizeToken`:保存/清空 AudD token(凭据管理器)。
 #[tauri::command]
 pub fn api_set_recognize_token(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:setRecognizeToken")
+    let token = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    crate::api::recognize::set_token(token);
+    Ok(serde_json::Value::Null)
 }
 
 /// api:songClimax(song) → HighlightPoint[] | null(不包 ApiResponse,ipc.ts:671 原样)。

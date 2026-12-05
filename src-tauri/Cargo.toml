@@ -15,7 +15,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 网络与加密(五平台 API 客户端)
-reqwest = { version = "0.12", features = ["native-tls", "stream"] }
+reqwest = { version = "0.12", features = ["native-tls", "stream", "multipart", "json"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 aes = "0.8"
 cbc = "0.1"
@@ -29,6 +29,9 @@ base64 = "0.22"
 hex = "0.4"
 rand = "0.8"
 num-bigint = "0.4"
+# 汽水音乐 ticket-guard 授权协议:P-256 密钥对 + PKCS#10 CSR(DER 手工拼装)+ SHA-256 签名
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+sha2 = "0.10"
 # QRC 歌词 zlib 解压(TS inflateSync/inflateRawSync)
 flate2 = "1"
 # Win11 Mica/Win10 Acrylic 背景材质
@@ -46,3 +49,5 @@ keyring = { version = "3", features = ["windows-native"] }
 qrcode = { version = "0.14", default-features = false, features = ["image"] }
 # PNG 编码(二维码 data URL 输出;只开 png,避免默认全格式拉一堆解码器)
 image = { version = "0.25", default-features = false, features = ["png"] }
+# WASAPI 系统回环录音(听歌识别:替代 Electron desktopCapturer 的系统音频采集)
+wasapi = "0.19"

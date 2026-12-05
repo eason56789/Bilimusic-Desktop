@@ -24,6 +24,7 @@ pub mod qq_comments;
 pub mod qq_lyrics;
 pub mod qq_search;
 pub mod qq_url;
+pub mod recognize;
 pub mod secrets;
 pub mod song_hot;
 pub mod sync_delta;

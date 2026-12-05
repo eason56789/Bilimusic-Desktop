@@ -25,7 +25,7 @@ import {
 } from '@fluentui/react-icons'
 import { api } from '../lib/api'
 import { useStore } from '../store'
-import { captureSystemAudioWav } from '../lib/recognize'
+import { recognizeSystemAudio } from '../lib/recognize'
 import { toastError, toastSuccess } from '../lib/toast'
 import { PageLayout } from '../components/PageHeader'
 import { Cover } from '../components/Cover'
@@ -145,10 +145,26 @@ interface Recognized {
 export function RecognizePage() {
   const styles = useStyles()
   const settings = useStore((s) => s.library?.settings)
-  const token = settings?.songRecognizeToken ?? ''
   const enabled = settings?.songRecognizeEnabled !== false
   const setPage = useStore((s) => s.setPage)
   const searchWithQuery = useStore((s) => s.searchWithQuery)
+
+  // AudD token 存在系统凭据管理器(不再进 settings 明文),因此单独读取一次缓存。
+  const [token, setToken] = useState('')
+  useEffect(() => {
+    let alive = true
+    void api
+      .getRecognizeToken()
+      .then((t) => {
+        if (alive) setToken(t || '')
+      })
+      .catch(() => {
+        /* 读取失败按未配置处理 */
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   const [phase, setPhase] = useState<Phase>('idle')
   const [error, setError] = useState('')
@@ -201,7 +217,8 @@ export function RecognizePage() {
     }, 80)
 
     try {
-      const wav = await captureSystemAudioWav((s) => {
+      // Rust 侧完成 WASAPI 回环采集 + AudD 识别;sending 阶段回调用于切换 Spinner。
+      const r = await recognizeSystemAudio((s) => {
         if (s === 'sending') setPhase('identifying')
       })
       if (timerRef.current !== null) {
@@ -210,7 +227,6 @@ export function RecognizePage() {
       }
       setProgress(1)
       setPhase('identifying')
-      const r = await api.recognizeAudio(await wav.arrayBuffer())
       setResult({ title: r.title, artist: r.artist, album: r.album })
       setPhase('done')
       toastSuccess('识别成功', `${r.title} - ${r.artist}`)

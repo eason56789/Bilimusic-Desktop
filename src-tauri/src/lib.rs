@@ -8,6 +8,7 @@ pub mod float;
 pub mod store;
 pub mod update;
 
+pub mod audio_capture;
 pub mod api;
 pub mod media;
 

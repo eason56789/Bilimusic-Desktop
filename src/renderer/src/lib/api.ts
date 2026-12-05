@@ -341,8 +341,13 @@ const bridge: DesktopApi = {
 
   // 听歌识别
   desktopSources: () => tinvoke<{ id: string; name: string }[]>('api_desktop_sources'),
-  // Tauri IPC 走 JSON 序列化,ArrayBuffer 无法直传:转为字节数组(Rust 侧按 Vec<u8> 还原)
-  recognizeAudio: (wav) => tinvoke<RecognizedSong>('api_recognize_audio', [Array.from(new Uint8Array(wav))]),
+  // 首选 {seconds:N}:由 Rust 侧 WASAPI 回环采集。过渡期仍兼容传入 ArrayBuffer(Tauri IPC
+  // 走 JSON,ArrayBuffer 无法直传,转字节数组由 Rust 还原)。
+  recognizeAudio: (input) =>
+    tinvoke<RecognizedSong>(
+      'api_recognize_audio',
+      [input instanceof ArrayBuffer ? Array.from(new Uint8Array(input)) : input]
+    ),
   getRecognizeToken: () => tinvoke<string>('api_get_recognize_token'),
   setRecognizeToken: (token) => tinvoke<void>('api_set_recognize_token', [token]),
 

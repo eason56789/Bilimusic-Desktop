@@ -2164,7 +2164,7 @@ export function SettingsPage() {  const styles = useStyles()
             />
           </Field>
         </div>
-        {s.songRecognizeEnabled && !s.songRecognizeToken && (
+        {s.songRecognizeEnabled && !tokenInput.trim() && (
           <Text size={200} style={{ color: tokens.colorPaletteDarkOrangeForeground1 }}>
             尚未填写 AudD API Token,「识曲」按钮点击后会提示未配置。
           </Text>

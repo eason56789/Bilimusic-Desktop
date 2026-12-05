@@ -107,8 +107,9 @@
 - [ ] settings:pickImage + registerLocalPath 白名单副作用
 
 ## P5 长尾/验收
-- [ ] 听歌识别：WASAPI loopback 采集 → 16k WAV → AudD（替代 desktopCapturer）
-- [ ] desktopSources 兼容返回
+- [x] 听歌识别：WASAPI loopback 采集 → 16k WAV → AudD（真机验证:440Hz 测试音 peak 0.3662/RMS 0.2589 与理论值一致）
+- [x] desktopSources 兼容返回（单虚拟 loopback 源）
+- [x] token 存 keyring;未配置时给出与 TS 相同的引导文案
 - [ ] 汽水 Rust 重实现全量实测（最高风险）
 - [ ] parity 全清单勾完 + CDP 回归（歌手页/百科/动效/悬浮词/五平台播放）
 - [ ] NSIS 安装包（tauri bundler）+ v2.0.0-alpha release
