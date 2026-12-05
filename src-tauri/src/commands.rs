@@ -952,53 +952,131 @@ pub fn disguise_presets(args: serde_json::Value) -> Result<serde_json::Value, St
 
 // ============================== download (7 个) ==============================
 
-/// 原通道 `download:add`(P0 桩)。
+/// download:add(songs) → true
 #[tauri::command]
-pub fn download_add(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("download:add")
+pub fn download_add(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let songs = arr
+        .first()
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    crate::downloads::enqueue(app, &songs);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `download:cancel`(P0 桩)。
+/// download:cancel(id) → true
 #[tauri::command]
-pub fn download_cancel(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("download:cancel")
+pub fn download_cancel(args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(id) = arr.first().and_then(Value::as_str) {
+        crate::downloads::cancel(id);
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `download:chooseDir`(P0 桩)。
+/// download:chooseDir() → string|null(目录选择对话框)
 #[tauri::command]
-pub fn download_choose_dir(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn download_choose_dir(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
     let _ = args;
-    stub("download:chooseDir")
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("选择下载目录")
+        .pick_folder(move |p| {
+            let _ = tx.send(p);
+        });
+    // 对话框回调在 UI 线程;此处异步等待,不阻塞命令线程
+    let picked = tokio::task::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    match picked {
+        Some(p) => {
+            let path = p.to_string();
+            crate::store::set_setting("downloadDir", &Value::String(path.clone()));
+            Ok(Value::String(path))
+        }
+        None => Ok(Value::Null),
+    }
 }
 
-/// 原通道 `download:clear`(P0 桩)。
+/// download:clear(failedOnly?) → true
 #[tauri::command]
-pub fn download_clear(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("download:clear")
+pub fn download_clear(args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let failed_only = arr.first().and_then(Value::as_bool).unwrap_or(false);
+    crate::downloads::clear(failed_only);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `download:openDir`(P0 桩)。
+/// download:openDir() → true(目录不存在先建)
 #[tauri::command]
-pub fn download_open_dir(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn download_open_dir(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
     let _ = args;
-    stub("download:openDir")
+    let s = crate::store::get_settings();
+    let dir = s
+        .get("downloadDir")
+        .and_then(Value::as_str)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
+    let target = match dir {
+        Some(d) => d,
+        None => {
+            use tauri::Manager;
+            app.path()
+                .audio_dir()
+                .map(|p| p.join("BiliMusic").to_string_lossy().to_string())
+                .unwrap_or_default()
+        }
+    };
+    if target.is_empty() {
+        return Ok(Value::Bool(false));
+    }
+    let _ = std::fs::create_dir_all(&target);
+    let _ = open_path(&target);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `download:openFile`(P0 桩)。
+/// download:openFile(recordId) → true(在资源管理器中定位)
 #[tauri::command]
-pub fn download_open_file(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("download:openFile")
+pub fn download_open_file(args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr.first().and_then(|v| v.as_str()).unwrap_or("");
+    let lib = crate::store::get_library();
+    let path = lib
+        .get("downloads")
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().find(|d| d.get("id").and_then(Value::as_str) == Some(id)))
+        .and_then(|d| d.get("filePath"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(p) = path {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer").arg(format!("/select,{p}")).spawn();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(std::path::Path::new(&p).parent().unwrap_or(std::path::Path::new("/")))
+                .spawn();
+        }
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `download:removeRecord`(P0 桩)。
+/// download:removeRecord(id) → true
 #[tauri::command]
-pub fn download_remove_record(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("download:removeRecord")
+pub fn download_remove_record(args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(id) = arr.first().and_then(Value::as_str) {
+        crate::downloads::remove_record(id);
+    }
+    Ok(Value::Bool(true))
 }
 
 
@@ -1674,4 +1752,14 @@ pub fn window_toggle_fullscreen(
 /// 退出前强制落盘(由 lib.rs 的 Destroyed 事件调用;防抖窗口内的变更不丢)。
 pub fn flush_store() {
     crate::store::save_now();
+}
+
+#[cfg(target_os = "windows")]
+fn open_path(path: &str) -> std::io::Result<()> {
+    std::process::Command::new("explorer").arg(path).spawn().map(|_| ())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_path(path: &str) -> std::io::Result<()> {
+    std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ())
 }

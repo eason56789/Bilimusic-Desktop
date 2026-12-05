@@ -3,6 +3,7 @@
 //! P0 不引入任何插件、托盘、悬浮窗或登录窗;窗口行为只用 tauri.conf.json 的默认配置。
 
 mod commands;
+pub mod downloads;
 pub mod float;
 pub mod store;
 
@@ -16,6 +17,7 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         // 单实例必须在最前注册:第二实例启动时聚焦已有窗口后退出
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             use tauri::Manager;
             if let Some(win) = app.get_webview_window("main") {
@@ -214,6 +216,8 @@ pub fn run() {
                 crate::commands::apply_window_effect(&win, &effect);
             }
             // 托盘(隐藏到后台后可唤回)
+            // 上次未完成的下载标错
+            crate::downloads::finalize_stale();
             setup_tray(app.handle())?;
             // 恢复上次悬浮歌词窗状态
             let float_on = crate::store::get_settings()

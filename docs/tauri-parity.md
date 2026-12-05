@@ -97,7 +97,7 @@
 - [x] 托盘（打开主窗口/退出/左键唤回）+ single-instance（二次启动聚焦）
 - [x] close-ask 状态机（quit/tray/ask + window:closeAsk 事件 + closeDecide）
 - [ ] 主题联动（set_theme light/dark/system）
-- [ ] download:add/cancel/removeRecord/clear/openDir/chooseDir/openFile + 3 并发队列 + dl:update + stale 处理
+- [x] download:7 命令 + 3 并发队列 + 空闲60s超时 + dl:update 进度事件 + 同名唯一命名 + stale 收尾（真机:B站歌下载落盘 52%→100% 完整事件流）
 - [ ] single-instance（二次启动聚焦）
 - [ ] disguise:*（COM lnk + PrivateExtractIcons + PNG→ICO，去掉 PowerShell）
 - [ ] app:checkUpdate（GitHub Releases 语义比较）+ update:available/latest
