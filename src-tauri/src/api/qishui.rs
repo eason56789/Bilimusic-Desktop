@@ -459,12 +459,9 @@ pub fn create_qishui_guard() -> Result<QishuiGuard, String> {
 
     // Node crypto.sign('sha256', data, key) → ECDSA-SHA256,DER 编码(r,s)
     let signature: p256::ecdsa::Signature = signing_key.sign(&info);
-    let mut sig_der = {
-        use p256::ecdsa::signature::SignatureEncoding;
-        signature.to_der().to_vec()
-    };
+    let sig_bytes = signature.to_der();
     let mut bitstring = vec![0u8];
-    bitstring.append(&mut sig_der);
+    bitstring.extend_from_slice(sig_bytes.as_bytes());
 
     let request = der(
         0x30,
@@ -526,15 +523,17 @@ pub fn qishui_guard_headers(
         "ticket={}&path={}{}&timestamp={}",
         credential.ticket, QISHUI_PREFIX, path, timestamp
     );
-    let sign: p256::ecdsa::Signature = key.sign(content.as_bytes());
-    let req_sign = B64.encode(sign.to_bytes());
+    let signature: p256::ecdsa::Signature = key.sign(content.as_bytes());
+    // Node `sign('sha256', …).toString('base64')` 输出 DER(r,s),不是固定 r||s
+    let req_sign = B64.encode(signature.to_der().as_bytes());
 
-    let client_data = json!({
-        "ts_sign": credential.guard_ts_sign,
-        "req_content": "ticket,path,timestamp",
-        "req_sign": req_sign,
-        "timestamp": timestamp,
-    });
+    // 手写 JSON:Node 的 JSON.stringify 保持插入序,serde_json 默认 Map 会按字母排序
+    let client_data = format!(
+        "{{\"ts_sign\":{},\"req_content\":\"ticket,path,timestamp\",\"req_sign\":{},\"timestamp\":{}}}",
+        serde_json::to_string(&credential.guard_ts_sign).unwrap_or_else(|_| "\"\"".into()),
+        serde_json::to_string(&req_sign).unwrap_or_else(|_| "\"\"".into()),
+        timestamp
+    );
 
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -819,50 +818,54 @@ struct HttpResponse {
     headers: HeaderMap,
 }
 
+/// 请求体:JSON(车机 platform/command)或表单(登录取 ticket)。
+enum Body {
+    None,
+    Json(Value),
+    /// 有序键值对(插入序即 `new URLSearchParams(body)` 的顺序)
+    Form(Vec<(String, String)>),
+}
+
 /// `http(url, {body, headers, form})`。
-async fn http_call(
-    url: &str,
-    body: Option<&Value>,
-    form: bool,
-    extra_headers: &HeaderMap,
-) -> QishuiResult<HttpResponse> {
+async fn http_call(url: &str, body: Body, extra_headers: &HeaderMap) -> QishuiResult<HttpResponse> {
     let mut headers = HeaderMap::new();
     headers.insert(
         reqwest::header::USER_AGENT,
         HeaderValue::from_static(QISHUI_UA),
     );
-    if body.is_some() {
-        headers.insert(
-            reqwest::header::CONTENT_TYPE,
-            HeaderValue::from_static(if form {
-                "application/x-www-form-urlencoded"
-            } else {
-                "application/json"
-            }),
-        );
-    }
+    let payload: Option<String> = match &body {
+        Body::None => None,
+        Body::Json(v) => {
+            headers.insert(
+                reqwest::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            Some(v.to_string())
+        }
+        Body::Form(pairs) => {
+            headers.insert(
+                reqwest::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/x-www-form-urlencoded"),
+            );
+            Some(
+                pairs
+                    .iter()
+                    .map(|(k, v)| format!("{}={}", url_search_encode(k), url_search_encode(v)))
+                    .collect::<Vec<_>>()
+                    .join("&"),
+            )
+        }
+    };
     for (k, v) in extra_headers.iter() {
         headers.insert(k.clone(), v.clone());
     }
 
-    let mut req = if body.is_some() {
-        qishui_client().post(url)
-    } else {
-        qishui_client().get(url)
+    let mut req = match payload {
+        Some(_) => qishui_client().post(url),
+        None => qishui_client().get(url),
     };
     req = req.headers(headers);
-    if let Some(body) = body {
-        let payload = if form {
-            let mut pairs: Vec<String> = Vec::new();
-            if let Value::Object(map) = body {
-                for (k, v) in map {
-                    pairs.push(format!("{}={}", url_search_encode(k), url_search_encode(&js_text(Some(v)))));
-                }
-            }
-            pairs.join("&")
-        } else {
-            body.to_string()
-        };
+    if let Some(payload) = payload {
         req = req.body(payload);
     }
 
@@ -994,7 +997,12 @@ fn encrypted(item: &Value) -> bool {
     js_truthy(path(item, &["encrypt_info", "encrypt"]))
         || js_truthy(path(item, &["encrypt_info", "spade_a"]))
         || js_truthy(item.get("PlayAuth"))
-        || js_num(item.get("Encrypt")) != 0.0
+        || item
+            .get("Encrypt")
+            .map(|v| js_num(Some(v)))
+            .filter(|f| f.is_finite())
+            .unwrap_or(0.0)
+            != 0.0
 }
 
 /// `mediaUrl(raw)`:仅 https、无凭据、443/无端口、命中可信 CDN 后缀。
@@ -1070,16 +1078,6 @@ impl PlaylistCursors {
         }
     }
 
-    fn lineage(&self, index: usize) -> &Lineage {
-        &self.arena[index]
-    }
-}
-
-/// 歌单页遍历的起点:游标 + 祖先游标链。
-struct LineageStart {
-    cursor: String,
-    ancestors: Vec<String>,
-    entry_index_key: String,
 }
 
 // ============================ 主 API ============================
@@ -1097,6 +1095,7 @@ struct AuthState {
     next_id: u64,
 }
 
+#[derive(Clone)]
 struct FeedQueueState {
     count: u64,
     selected_at: f64,
@@ -1109,10 +1108,13 @@ struct FeedState {
     active_keys: HashMap<String, String>,
 }
 
-/// `ticket()` 的 CSR 来源:新登录用新生成的 CSR,续期用已存证书。
+/// `ticket()` 的 guard 材料:新登录带新生成的 CSR,续期带已存的证书 + 私钥。
 enum GuardMaterial<'a> {
     Fresh(&'a QishuiGuard),
-    StoredCert(&'a str),
+    Stored {
+        guard_key: &'a str,
+        guard_cert: &'a str,
+    },
 }
 
 /// 汽水音乐 API(对应 npm 包的 `createQishuiApi`)。
@@ -1121,6 +1123,8 @@ pub struct QishuiApi {
     token: tokio::sync::Mutex<Option<String>>,
     auth: Mutex<AuthState>,
     feed: tokio::sync::Mutex<FeedState>,
+    /// TS `pending` promise chain:串行化 feed 请求,保证 total/count 单调。
+    feed_pending: tokio::sync::Mutex<()>,
     cursors: tokio::sync::Mutex<PlaylistCursors>,
 }
 
@@ -1140,6 +1144,7 @@ impl QishuiApi {
                 generation: 0,
                 active_keys: HashMap::new(),
             }),
+            feed_pending: tokio::sync::Mutex::new(()),
             cursors: tokio::sync::Mutex::new(PlaylistCursors::new()),
         }
     }
@@ -1190,7 +1195,7 @@ impl QishuiApi {
             &[("trigger_type", "cold_start".to_string())],
             None,
         );
-        let resp = http_call(&url, None, false, &HeaderMap::new()).await?;
+        let resp = http_call(&url, Body::None, &HeaderMap::new()).await?;
         let token = resp.data.get("client_token").and_then(Value::as_str).unwrap_or("");
         if token.is_empty() {
             return Err(QishuiError::new(
@@ -1221,6 +1226,9 @@ impl QishuiApi {
         credential: Option<&QishuiSession>,
         require_auth: bool,
     ) -> QishuiResult<Value> {
+        // TS:`credential === true` 时取当前会话并走 guard;否则显式 credential 或会话(仅取
+        // deviceId/userId,鉴权仍走公共 client token)。
+        let explicit = credential.is_some() || require_auth;
         let session = if require_auth {
             let current = self.sessions.get();
             if current.is_none() {
@@ -1254,7 +1262,7 @@ impl QishuiApi {
             let url = url.clone();
             let payload = payload.clone();
             async move {
-                let resp = http_call(&url, Some(&payload), false, &headers).await?;
+                let resp = http_call(&url, Body::Json(payload.clone()), &headers).await?;
                 match resp.data.get("data") {
                     Some(v) if v.is_object() => Ok(v.clone()),
                     _ => Err(QishuiError::new("invalid-response", "Qishui data is missing")),
@@ -1262,7 +1270,7 @@ impl QishuiApi {
             }
         };
 
-        if session.is_some() {
+        if explicit {
             let credential = session.as_ref().map(|s| s.credential()).unwrap_or_default();
             let headers = qishui_guard_headers(&credential, path)?;
             return request(headers).await;
@@ -1321,7 +1329,7 @@ impl QishuiApi {
             Some(&session.device_id),
         );
         let headers = qishui_guard_headers(&session.credential(), path)?;
-        let resp = http_call(&url, Some(&payload), false, &headers).await?;
+        let resp = http_call(&url, Body::Json(payload.clone()), &headers).await?;
         match resp.data.get("data") {
             Some(v) if v.is_object() => Ok(v.clone()),
             _ => Ok(json!({})),
@@ -1357,7 +1365,7 @@ impl QishuiApi {
         ]
     }
 
-    fn qr_url(extra: &[(&'static str, String)]) -> String {
+    fn qr_url(endpoint: &str, extra: &[(&'static str, String)]) -> String {
         let mut params = Self::qr_params();
         for (k, v) in extra {
             params.push((k, v.clone()));
@@ -1367,7 +1375,7 @@ impl QishuiApi {
             .map(|(k, v)| format!("{k}={}", url_search_encode(v)))
             .collect::<Vec<_>>()
             .join("&");
-        format!("https://open.douyin.com/oauth/{qs}")
+        format!("https://open.douyin.com/oauth/{endpoint}/?{qs}")
     }
 
     fn clean_pending(state: &mut AuthState) {
@@ -1377,15 +1385,17 @@ impl QishuiApi {
 
     /// `auth.start()`:创建扫码会话,返回 `{key}`。
     pub async fn auth_start(&self) -> QishuiResult<Value> {
-        {
+        let mine = {
             let mut state = self.auth.lock().unwrap_or_else(|e| e.into_inner());
             Self::clean_pending(&mut state);
             state.pending.clear();
             state.generation += 1;
-        }
-        let url = Self::qr_url(&[]).replace("/oauth/?", "/oauth/get_qrcode/?");
-        let resp = http_call(&url, None, false, &HeaderMap::new()).await?;
-        let data = resp.data.get("data").and_then(|d| d.get("data"));
+            state.generation
+        };
+        let url = Self::qr_url("get_qrcode", &[]);
+        let resp = http_call(&url, Body::None, &HeaderMap::new()).await?;
+        // auth.cjs 78: `const data = result.data.data`(http 返回 {data: envelope})
+        let data = resp.data.get("data");
         let token = data.and_then(|d| d.get("token")).and_then(Value::as_str).unwrap_or("");
         let qrcode = data
             .and_then(|d| d.get("qrcode"))
@@ -1396,6 +1406,10 @@ impl QishuiApi {
         }
         let key = random_hex(16);
         let mut state = self.auth.lock().unwrap_or_else(|e| e.into_inner());
+        // TS: if (mine !== generation) throw 'Sign-in was cancelled'
+        if mine != state.generation {
+            return Err(QishuiError::new("unavailable", "Sign-in was cancelled"));
+        }
         let id = state.next_id;
         state.next_id += 1;
         state.pending.insert(
@@ -1504,14 +1518,11 @@ impl QishuiApi {
         .collect::<Vec<_>>()
         .join("&");
         let url = format!("https://open-client.douyin.com/passport/open/get_access_ticket/?{qs}");
-        let body = json!({ "access_code": access_code, "open_id": open_id });
 
         let (header_name, header_value) = match &guard {
-            GuardMaterial::Fresh(g) => {
-                ("bd-ticket-guard-client-csr", g.csr.clone())
-            }
-            GuardMaterial::StoredCert(cert) => {
-                ("bd-ticket-guard-client-cert", (*cert).to_string())
+            GuardMaterial::Fresh(g) => ("bd-ticket-guard-client-csr", g.csr.clone()),
+            GuardMaterial::Stored { guard_cert, .. } => {
+                ("bd-ticket-guard-client-cert", (*guard_cert).to_string())
             }
         };
         let mut headers = HeaderMap::new();
@@ -1524,7 +1535,15 @@ impl QishuiApi {
             HeaderValue::from_str(&header_value)
                 .map_err(|_| QishuiError::new("invalid-response", "invalid guard material"))?,
         );
-        let resp = http_call(&url, Some(&body), true, &headers).await?;
+        let resp = http_call(
+            &url,
+            Body::Form(vec![
+                ("access_code".to_string(), access_code.to_string()),
+                ("open_id".to_string(), open_id.clone()),
+            ]),
+            &headers,
+        )
+        .await?;
         let raw = resp
             .headers
             .get("bd-ticket-guard-server-data")
@@ -1538,7 +1557,7 @@ impl QishuiApi {
             .unwrap_or(0.0);
         let guard_key = match &guard {
             GuardMaterial::Fresh(g) => g.guard_key.clone(),
-            GuardMaterial::StoredCert(_) => String::new(),
+            GuardMaterial::Stored { guard_key, .. } => (*guard_key).to_string(),
         };
         Ok(QishuiSession {
             version: 1,
@@ -1560,6 +1579,27 @@ impl QishuiApi {
         })
     }
 
+    /// 用 access_code 走一轮 ticket-guard 交换(带新生成的 CSR),返回 strip 掉账号信息的凭据。
+    ///
+    /// 仅供登录流程与联调测试驱动;上游对失效 access_code 的拒绝会以
+    /// `{code:'auth-required', upstreamCode:'10007'}` 原样透出,而**不是** guard 失败。
+    pub async fn exchange_ticket(
+        &self,
+        access_code: &str,
+        open_id: &str,
+    ) -> QishuiResult<(QishuiSession, QishuiGuard)> {
+        let guard = create_qishui_guard()
+            .map_err(|e| QishuiError::new("invalid-response", e).with_stage("ticket"))?;
+        let access = json!({ "access_code": access_code, "open_id": open_id });
+        let device_id = self.sessions.device_id();
+        // TS 在 `step('ticket', …)` 里调用,失败统一带 stage='ticket'
+        let credential = self
+            .ticket(&access, GuardMaterial::Fresh(&guard), &device_id, "")
+            .await
+            .map_err(|e| e.with_stage("ticket"))?;
+        Ok((credential, guard))
+    }
+
     /// `auth.check(key)`:轮询扫码状态;confirmed 时换取 access code → ticket → 账号。
     pub async fn auth_check(&self, key: &str) -> QishuiResult<Value> {
         let (pending_token, pending_id, revision) = {
@@ -1571,18 +1611,16 @@ impl QishuiApi {
             }
         };
 
-        let url = Self::qr_url(&[
-            ("token", pending_token),
-            ("timestamp", format!("{}", now_ms() as u64)),
-        ])
-        .replace("/oauth/?", "/oauth/check_qrcode/?");
-        let resp = http_call(&url, None, false, &HeaderMap::new()).await?;
-        let data = resp
-            .data
-            .get("data")
-            .and_then(|d| d.get("data"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        let url = Self::qr_url(
+            "check_qrcode",
+            &[
+                ("token", pending_token),
+                ("timestamp", format!("{}", now_ms() as u64)),
+            ],
+        );
+        let resp = http_call(&url, Body::None, &HeaderMap::new()).await?;
+        // auth.cjs 95: `const data = result.data.data`
+        let data = resp.data.get("data").cloned().unwrap_or(Value::Null);
         let status = data.get("status").and_then(Value::as_str).unwrap_or("");
         if !["new", "scanned", "confirmed", "expired", "refused"].contains(&status) {
             return Err(QishuiError::new("invalid-response", "Invalid QR status"));
@@ -1619,7 +1657,7 @@ impl QishuiApi {
             &[("auth_code", code)],
             None,
         );
-        let access_resp = http_call(&url, None, false, &HeaderMap::new())
+        let access_resp = http_call(&url, Body::None, &HeaderMap::new())
             .await
             .map_err(|e| e.with_stage("access-code"))?;
         let access = match access_resp.data.get("data") {
@@ -1631,7 +1669,7 @@ impl QishuiApi {
             .map_err(|e| QishuiError::new("invalid-response", e).with_stage("ticket"))?;
         let device_id = self.sessions.device_id();
         let credential = self
-            .ticket(&access, &guard, &device_id)
+            .ticket(&access, GuardMaterial::Fresh(&guard), &device_id, "")
             .await
             .map_err(|e| e.with_stage("ticket"))?;
         let user = self.get_user(&credential).await?;
@@ -1692,7 +1730,7 @@ impl QishuiApi {
                 &[("access_code", old.access_code.clone())],
                 Some(&old.device_id),
             );
-            let resp = http_call(&url, None, false, &HeaderMap::new()).await?;
+            let resp = http_call(&url, Body::None, &HeaderMap::new()).await?;
             let access = match resp.data.get("data") {
                 Some(v) if js_truthy(Some(v)) => v.clone(),
                 _ => resp.data.clone(),
@@ -1707,11 +1745,17 @@ impl QishuiApi {
                     .unwrap_or_else(|| json!(old.open_id));
                 map.insert("open_id".into(), open_id);
             }
-            let guard = QishuiGuard {
-                guard_key: old.guard_key.clone(),
-                csr: String::new(),
-            };
-            candidate = self.ticket(&access, &guard, &old.device_id).await?;
+            candidate = self
+                .ticket(
+                    &access,
+                    GuardMaterial::Stored {
+                        guard_key: &old.guard_key,
+                        guard_cert: &old.guard_cert,
+                    },
+                    &old.device_id,
+                    &old.open_id,
+                )
+                .await?;
         }
         let user = self.get_user(&candidate).await?;
         if user.id != old.user_id {
@@ -1889,7 +1933,7 @@ impl QishuiApi {
         }
 
         // 从最近的 mark 恢复 lineage
-        let (mut lineage_index, consumed, mut collection, start_cursor) = {
+        let (mut lineage_index, mut consumed, mut collection, start_cursor) = {
             let entry = cursors.entries.get(&key).unwrap();
             let mut chosen: Option<usize> = None;
             let mut consumed = 0usize;
@@ -1942,7 +1986,8 @@ impl QishuiApi {
                 "type": Value::Null,
             });
             let data = self.platform("/playlist/detail/", &body, None, false).await?;
-            if collection.is_none() {
+            // TS:`collection ||= data.playlist`(falsy 即赋值,含 JSON null)
+            if !js_truthy(collection.as_ref()) {
                 collection = data.get("playlist").cloned();
             }
             if cursor == "0" {
@@ -1981,12 +2026,12 @@ impl QishuiApi {
                 };
                 cursors.arena.push(node);
                 let index = cursors.arena.len() - 1;
-                cursors
-                    .entries
-                    .get_mut(&key)
-                    .unwrap()
-                    .positions
-                    .push((consumed, index));
+                let entry = cursors.entries.get_mut(&key).unwrap();
+                // TS:`marks.positions.set(consumed, lineage)`(Map,同键覆盖)
+                match entry.positions.iter_mut().find(|(pos, _)| *pos == consumed) {
+                    Some(slot) => slot.1 = index,
+                    None => entry.positions.push((consumed, index)),
+                }
                 lineage_index = Some(index);
             }
             if !upstream_more || items.len() == limit {
@@ -2066,7 +2111,7 @@ impl QishuiApi {
 
     async fn user_playlists(&self, limit: usize, offset: usize) -> QishuiResult<Value> {
         let mut items: Vec<Value> = Vec::new();
-        for (path, fieldname, owned) in [
+        for (api_path, fieldname, owned) in [
             ("/me/playlist/", "playlists", true),
             ("/me/collection/mixed/", "mixed_collections", false),
         ] {
@@ -2079,9 +2124,9 @@ impl QishuiApi {
                     "cursor": cursor,
                     "item_types": ["playlist"],
                 });
-                let data = self.platform(path, &body, None, true).await?;
+                let data = self.platform(api_path, &body, None, true).await?;
                 let rows_value = data.get(fieldname).cloned().or_else(|| {
-                    if path == "/me/playlist/" {
+                    if api_path == "/me/playlist/" {
                         data.get("playlist_list").cloned()
                     } else {
                         None
@@ -2194,7 +2239,6 @@ impl QishuiApi {
             ));
         }
         let mut refused: Vec<String> = Vec::new();
-        let mut skipped_untrusted = false;
 
         for variant in ["full", "preview"] {
             let info = match path(&player, &[variant, "video_model_info"]) {
@@ -2241,7 +2285,7 @@ impl QishuiApi {
                     let raw = js_text(Some(url_info));
                     match media_url(&raw) {
                         Ok(play_info) => {
-                            let resp = http_call(&play_info, None, false, &HeaderMap::new()).await?;
+                            let resp = http_call(&play_info, Body::None, &HeaderMap::new()).await?;
                             let data = resp.data;
                             let list = path(&data, &["Result", "Data", "PlayInfoList"])
                                 .or_else(|| path(&data, &["data", "PlayInfoList"]))
@@ -2276,7 +2320,6 @@ impl QishuiApi {
                         }
                         Err(_) => {
                             skipped = true;
-                            skipped_untrusted = true;
                         }
                     }
                 }
@@ -2346,7 +2389,6 @@ impl QishuiApi {
             return Ok(out);
         }
 
-        let _ = skipped_untrusted;
         Err(QishuiError::new(
             "unsupported",
             "Qishui returned protected audio only; decryption is disabled",
@@ -2403,9 +2445,7 @@ impl QishuiApi {
 
     /// `feed.songs({scene, preference, queue, first, count})`。
     pub async fn feed_songs(&self, options: &Value) -> QishuiResult<Value> {
-        let mut feed = self.feed.lock().await;
-        let mine = feed.generation;
-
+        // 校验参数(纯函数,不需要状态)
         let scene = options.get("scene").cloned().filter(|v| !v.is_null());
         let preference = options.get("preference").cloned().filter(|v| !v.is_null());
         let queue = if options.get("queue").and_then(Value::as_str) == Some("explore") {
@@ -2420,14 +2460,14 @@ impl QishuiApi {
         };
 
         if let Some(pref) = &preference {
+            // `preference_mode` 是短模式名(如 familiar / fresh),不接受对象或自由文本
             let ok = match pref {
-                Value::String(s) => {
-                    let b = s.as_bytes();
+                Value::String(text) => {
+                    let b = text.as_bytes();
                     !b.is_empty()
                         && b[0].is_ascii_lowercase()
                         && b.len() <= 32
-                        && b.iter()
-                            .all(|c| c.is_ascii_lowercase() || *c == b'_')
+                        && b.iter().all(|c| c.is_ascii_lowercase() || *c == b'_')
                 }
                 _ => false,
             };
@@ -2455,40 +2495,63 @@ impl QishuiApi {
             _ => "default".to_string(),
         };
         let key = format!("{queue}:{scene_key}");
-        if feed.queues.len() > 100 {
-            feed.queues.clear();
-        }
-        let previous = feed.queues.get(&key).cloned();
-        let reset = first || previous.is_none() || feed.active_keys.get(queue) != Some(&key);
-        let mut state = if reset {
-            FeedQueueState {
-                count: 0,
-                selected_at: now_ms(),
+
+        // TS:`const result = pending.then(run, run); pending = result.catch(..)`
+        // 串行化并发 feed 请求;guard 在函数返回(含错误)时释放
+        let _serial = self.feed_pending.lock().await;
+
+        // 1) 读/推进状态(短暂持锁,不跨 await)
+        let (body, mine) = {
+            let mut feed = self.feed.lock().await;
+            let mine = feed.generation;
+            if feed.queues.len() > 100 {
+                feed.queues.clear();
             }
-        } else {
-            previous.unwrap()
+            let previous = feed.queues.get(&key).cloned();
+            let reset = first || previous.is_none() || feed.active_keys.get(queue) != Some(&key);
+            let state = if reset {
+                FeedQueueState {
+                    count: 0,
+                    selected_at: now_ms(),
+                }
+            } else {
+                previous.unwrap()
+            };
+            feed.total += 1.0;
+            let body = json!({
+                "played_media": [],
+                "is_first_request": state.count == 0,
+                "with_client_cache": state.count != 0,
+                "is_did_first_request": false,
+                "count": count,
+                "feed_preference": {
+                    "scene_mode_id": scene
+                        .as_ref()
+                        .map(|s| json!(js_num(Some(s)) as i64))
+                        .unwrap_or(Value::Null),
+                    "scene_mode_select_time": if scene.is_some() {
+                        json!(state.selected_at)
+                    } else {
+                        Value::Null
+                    },
+                    "preference_mode": preference
+                        .as_ref()
+                        .map(|p| json!(js_text(Some(p))))
+                        .unwrap_or(Value::Null),
+                    "total_request_count": feed.total as i64,
+                    "preference_mode_request_count": state.count as i64 + 1,
+                    "current_mode_request_count": state.count as i64 + 1,
+                },
+            });
+            // 提前落 pending 状态,后续成功才提交 count 递增
+            (body, (mine, state))
         };
 
-        feed.total += 1.0;
-        let body = json!({
-            "played_media": [],
-            "is_first_request": state.count == 0,
-            "with_client_cache": state.count != 0,
-            "is_did_first_request": false,
-            "count": count,
-            "feed_preference": {
-                "scene_mode_id": scene.as_ref().map(|s| json!(js_num(Some(s)) as i64)).unwrap_or(Value::Null),
-                "scene_mode_select_time": if scene.is_some() { json!(state.selected_at) } else { Value::Null },
-                "preference_mode": preference.as_ref().map(|p| json!(js_text(Some(p)))).unwrap_or(Value::Null),
-                "total_request_count": feed.total as i64,
-                "preference_mode_request_count": state.count as i64 + 1,
-                "current_mode_request_count": state.count as i64 + 1,
-            },
-        });
+        let (mine, state) = mine;
+
+        // 2) 网络请求(不持锁,feed_clear 可在此期间 bump generation)
         let data = self.platform("/feed/song-tab/", &body, None, false).await?;
-        if mine != feed.generation {
-            return Err(QishuiError::new("unavailable", "Qishui account changed"));
-        }
+
         let rows = match data.get("items") {
             Some(Value::Array(a)) => a.clone(),
             _ => {
@@ -2498,12 +2561,18 @@ impl QishuiApi {
                 ))
             }
         };
-        if mine != feed.generation {
-            return Err(QishuiError::new("unavailable", "Qishui account changed"));
+
+        // 3) 提交状态(TS:mine !== generation → unavailable)
+        {
+            let mut feed = self.feed.lock().await;
+            if mine != feed.generation {
+                return Err(QishuiError::new("unavailable", "Qishui account changed"));
+            }
+            feed.active_keys.insert(queue.to_string(), key.clone());
+            let mut state = state;
+            state.count += 1;
+            feed.queues.insert(key, state);
         }
-        feed.active_keys.insert(queue.to_string(), key.clone());
-        state.count += 1;
-        feed.queues.insert(key, state);
 
         let mut items = Vec::new();
         for row in &rows {
@@ -2710,16 +2779,14 @@ impl QishuiApi {
         };
         let mut statuses = Vec::with_capacity(rows.len());
         for row in &rows {
+            let risk = js_num(path(row, &["risk_info", "risk_result"]));
+            let risk_result = if risk.is_finite() { risk as i64 } else { -1 };
+            let status = js_num(path(row, &["risk_info", "status"]));
+            let status_value = if status.is_finite() { status as i64 } else { 0 };
             statuses.push(json!({
                 "id": js_text(row.get("id")),
-                "riskResult": {
-                    let v = js_num(path(row, &["risk_info", "risk_result"]));
-                    if v.is_finite() { v as i64 } else { -1 }
-                },
-                "status": {
-                    let v = js_num(path(row, &["risk_info", "status"]));
-                    if v.is_finite() { v as i64 } else { 0 }
-                },
+                "riskResult": risk_result,
+                "status": status_value,
             }));
         }
         Ok(json!({ "statuses": statuses }))
@@ -2818,6 +2885,7 @@ impl QishuiApi {
             ));
         }
 
+        // TS: `Math.min(raw.limit ?? 30, 100)` —— Math.min 会做 Number() 强转
         let limit_value = match raw.get("limit") {
             Some(v) if !v.is_null() => js_num(Some(v)),
             _ => 30.0,
@@ -2948,7 +3016,7 @@ impl QishuiApi {
                 data = self.resolve_audio(&track, quality).await?;
             }
             "playlist_detail" | "playlist_tracks" => {
-                let mut page = self.playlist_tracks(&id, &owner_id, limit, offset).await?;
+                let page = self.playlist_tracks(&id, &owner_id, limit, offset).await?;
                 if operation == "playlist_detail" {
                     data = page
                         .get("collection")
@@ -2956,9 +3024,6 @@ impl QishuiApi {
                         .filter(|v| js_truthy(Some(v)))
                         .unwrap_or(Value::Null);
                 } else {
-                    if let Value::Object(map) = &mut page {
-                        map.remove("collection");
-                    }
                     data = page;
                 }
             }
@@ -3039,6 +3104,9 @@ impl QishuiApi {
                 self.dislike_song(&song_id, disliked).await?;
                 data = Value::Null;
             }
+            "user_playlists" => {
+                data = self.user_playlists(limit, offset).await?;
+            }
             _ => {
                 // search / search_playlists 走 catalog(p.query 为空时直接空页)
                 match query_text {
@@ -3077,11 +3145,7 @@ impl QishuiApi {
 /// 全局单例(凭据落 library.json,见 [`qishui_session`])。
 pub fn global_api() -> &'static QishuiApi {
     static API: OnceLock<QishuiApi> = OnceLock::new();
-    API.get_or_init(|| {
-        QishuiApi::new(Arc::new(
-            crate::api::qishui_session::library_sessions(),
-        ))
-    })
+    API.get_or_init(|| QishuiApi::new(crate::api::qishui_session::library_sessions()))
 }
 
 /// TS `qishuiRequest(operation, params)`:白名单外的操作返回固定文案的 unsupported。
@@ -3092,10 +3156,12 @@ pub async fn qishui_request(operation: &str, params: &Value) -> Value {
             "error": { "code": "unsupported", "message": "不支持的汽水操作" }
         });
     }
-    let params = if params.is_object() {
-        params.clone()
-    } else {
+    // ipc.ts:`qishuiRequest(operation, params ?? {})`;api.request 对非对象再报
+    // invalid-response(array 也算非法)
+    let params = if params.is_null() {
         json!({})
+    } else {
+        params.clone()
     };
     global_api().request(operation, &params).await
 }
@@ -3175,13 +3241,21 @@ pub fn song_from_qishui(raw: &Value) -> Option<Value> {
             .unwrap_or(&Value::Null),
     );
     let duration_ms = js_num(base.get("duration_ms")).max(0.0).round();
+    let raw_title = js_text(base.get("name"));
+    let title = if raw_title.is_empty() {
+        "未知".to_string()
+    } else {
+        raw_title
+    };
+    let artist = if artist_text.is_empty() {
+        "未知".to_string()
+    } else {
+        artist_text
+    };
     Some(json!({
         "id": format!("qishui-{id}"),
-        "title": {
-            let t = js_text(base.get("name"));
-            if t.is_empty() { "未知".to_string() } else { t }
-        },
-        "artist": if artist_text.is_empty() { "未知".to_string() } else { artist_text },
+        "title": title,
+        "artist": artist,
         "album": js_text(album.get("name")),
         "coverUrl": if cover.is_empty() { Value::Null } else { json!(cover) },
         "duration": duration_ms / 1000.0,
@@ -3201,7 +3275,7 @@ pub fn playlist_from_qishui(raw: &Value) -> Option<Value> {
         return None;
     }
     let owner = path(item, &["relation_info", "owner"]).map(rec).unwrap_or(&Value::Null);
-    let name = {
+    let raw_name = {
         let t = js_text(base.get("title"));
         if t.is_empty() {
             js_text(base.get("name"))
@@ -3231,7 +3305,7 @@ pub fn playlist_from_qishui(raw: &Value) -> Option<Value> {
     };
     let mut out = json!({
         "id": id,
-        "name": if name.is_empty() { "未命名歌单".to_string() } else { name },
+        "name": if raw_name.is_empty() { "未命名歌单".to_string() } else { raw_name },
         "coverUrl": if cover.is_empty() { Value::Null } else { json!(cover) },
     });
     if let Value::Object(map) = &mut out {
@@ -3348,12 +3422,17 @@ pub async fn get_user_playlists(limit: usize) -> Vec<Value> {
                 if id.is_empty() {
                     continue;
                 }
-                out.push(json!({
+                let mut entry = json!({
                     "id": id,
                     "name": js_text(pl.get("name")),
-                    "coverUrl": pl.get("coverUrl").cloned().unwrap_or(Value::Null),
                     "count": pl.get("trackCount").and_then(Value::as_i64).unwrap_or(0),
-                }));
+                });
+                if let Some(cover) = pl.get("coverUrl").filter(|v| v.is_string()) {
+                    if let Value::Object(map) = &mut entry {
+                        map.insert("coverUrl".into(), cover.clone());
+                    }
+                }
+                out.push(entry);
             }
         }
     }
@@ -3437,6 +3516,7 @@ pub fn parse_qishui_lyrics(content: &str) -> Vec<Value> {
             let ok = parts.len() >= 3
                 && parts[0].bytes().all(|b| b.is_ascii_digit())
                 && parts[1].bytes().all(|b| b.is_ascii_digit())
+                && (parts[2].is_empty() || parts[2].bytes().all(|b| b.is_ascii_digit()))
                 && !parts[0].is_empty()
                 && !parts[1].is_empty();
             if !ok {

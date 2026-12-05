@@ -22,7 +22,7 @@
 - [x] audio:prepare — BILIBILI（WBI 对拍字节级一致 + 真机 320k DASH 解析 + mp4 缓存下载 + local 206 服务;真机播放 E2E）
 - [x] audio:prepare — QQMUSIC（musicu.fcg vkey 真机取链通过;UI 验证待 P2 搜索接入）
 - [x] audio:prepare — KUGOU（getSongInfo 真机取链通过;UI 验证待 P2 搜索接入）
-- [~] audio:prepare — QISHUI（P5:汽水 API Rust 重实现后接入,当前 unsupported song）
+- [x] audio:prepare — QISHUI（直链代理 + 试听标记;注:匿名响应不含 player_info,播放需扫码登录(=Electron 同款上游限制)）
 - [x] audio:prepare — LOCAL（注册白名单 + local 服务）
 - [x] 音频缓存 512MB LRU（mtime 淘汰、占用文件容忍;下载后自动 prune;app:clearCache 命令待接）
 - [x] prepare 抢占（generation 计数器等价 AbortController）+ audio:progress 事件（resolving/downloading/done）
@@ -74,7 +74,7 @@
 - [x] netease:userPlaylists/importPlaylist(正常);scrobble/playRecord 待 P5
 - [x] qq:userPlaylists/importPlaylist(未登录优雅报错);上报待 P5
 - [x] kugou:userPlaylists/importPlaylist（Rs/Bs 签名逐字节对拍一致）
-- [ ] qishui:全部 7 命令（Rust 重实现 npm 包，逐端点对拍）
+- [x] qishui:7 命令（Rust 重实现 3.5k 行;CSR/DER/ECDSA 签名被真实服务接受;搜索/歌单/艺人/feed 真机通过）
 - [x] playlist:importByLink（23 个 URL 对拍字节一致,含 6 种短链 + 4 种拒绝用例）
 - [x] library:syncPlaylist（computeSyncPlan 12 用例对拍一致,保留手动加入歌曲）
 - [x] auth B站：QR 真机出码(3.7KB PNG)+轮询/CookieLogin/Logout;WebLogin 待内嵌窗(P4 尾)
@@ -110,7 +110,7 @@
 - [x] 听歌识别：WASAPI loopback 采集 → 16k WAV → AudD（真机验证:440Hz 测试音 peak 0.3662/RMS 0.2589 与理论值一致）
 - [x] desktopSources 兼容返回（单虚拟 loopback 源）
 - [x] token 存 keyring;未配置时给出与 TS 相同的引导文案
-- [ ] 汽水 Rust 重实现全量实测（最高风险）
+- [x] 汽水 Rust 重实现（32 测试,7 项真机:搜索30条/45个场景/艺人1735首/游标分页不重复/QR 出码/CSR 被接受）
 - [ ] parity 全清单勾完 + CDP 回归（歌手页/百科/动效/悬浮词/五平台播放）
 - [ ] NSIS 安装包（tauri bundler）+ v2.0.0-alpha release
 - [ ] 移除 Electron 残留（src/main、src/preload、electron 依赖、旧构建配置）

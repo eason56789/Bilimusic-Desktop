@@ -2113,53 +2113,140 @@ pub async fn playlist_import_by_link(args: serde_json::Value) -> Result<serde_js
 
 // ============================== qishui (7 个) ==============================
 
-/// 原通道 `qishui:account`(P0 桩)。
-#[tauri::command]
-pub fn qishui_account(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("qishui:account")
+/// 汽水音乐:写资料卡(等价 TS `setProfile('qishui', profile)`)。
+fn qishui_set_profile(profile: Option<Value>) {
+    crate::store::mutate(|root| {
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("qishuiProfile".to_string(), profile.unwrap_or(Value::Null));
+        }
+    });
 }
 
-/// 原通道 `qishui:importPlaylist`(P0 桩)。
+/// `qishui:request(operation, params)` → `{ok,data}` | `{ok,error:{code,message,…}}`。
+///
+/// 白名单操作才透传;白名单外返回固定文案(TS `qishuiRequest` 的 unsupported)。
+/// 注意:此命令**不**包 `ApiResponse`,就是 npm 包的 `QishuiBridgeResult` 原形。
 #[tauri::command]
-pub fn qishui_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("qishui:importPlaylist")
+pub async fn qishui_request(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let operation = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let params = arr.get(1).cloned().unwrap_or_else(|| serde_json::json!({}));
+    Ok(crate::api::qishui::qishui_request(&operation, &params).await)
 }
 
-/// 原通道 `qishui:logout`(P0 桩)。
+/// `qishui:search(keyword, limit?)` → `ok(Song[])`(ipc.ts 1820-1827)。
 #[tauri::command]
-pub fn qishui_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("qishui:logout")
+pub async fn qishui_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let keyword = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let limit = arr
+        .get(1)
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(30);
+    let songs = crate::api::qishui::search_songs(&keyword, limit, 0).await;
+    Ok(serde_json::json!({ "ok": true, "data": songs }))
 }
 
-/// 原通道 `qishui:playlistTracks`(P0 桩)。
+/// `qishui:playlistTracks(id, limit?, offset?, ownerId?)` → `ok({songs,hasMore})`
+/// (ipc.ts 1828-1834)。
 #[tauri::command]
-pub fn qishui_playlist_tracks(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("qishui:playlistTracks")
+pub async fn qishui_playlist_tracks(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr
+        .first()
+        .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .unwrap_or_default();
+    let limit = arr
+        .get(1)
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(50);
+    let offset = arr
+        .get(2)
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(0);
+    let owner_id = arr
+        .get(3)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let page =
+        crate::api::qishui::get_playlist_tracks(&id, limit, offset, owner_id.as_deref()).await;
+    Ok(serde_json::json!({ "ok": true, "data": page }))
 }
 
-/// 原通道 `qishui:request`(P0 桩)。
+/// `qishui:account()` → `ok({userId,nickname,avatar} | null)` 并写资料卡
+/// (ipc.ts 1835-1849)。
 #[tauri::command]
-pub fn qishui_request(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn qishui_account(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("qishui:request")
+    let account = match crate::api::qishui::get_account().await {
+        Some(acct) => acct,
+        None => {
+            qishui_set_profile(None);
+            return Ok(serde_json::json!({ "ok": true, "data": null }));
+        }
+    };
+    qishui_set_profile(Some(crate::api::qishui::profile_for_account(&account)));
+    Ok(serde_json::json!({ "ok": true, "data": account }))
 }
 
-/// 原通道 `qishui:search`(P0 桩)。
+/// `qishui:userPlaylists()` → `ok([{id,name,coverUrl?,count}])`(ipc.ts 1850-1855)。
 #[tauri::command]
-pub fn qishui_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn qishui_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("qishui:search")
+    let list = crate::api::qishui::get_user_playlists(50).await;
+    Ok(serde_json::json!({ "ok": true, "data": list }))
 }
 
-/// 原通道 `qishui:userPlaylists`(P0 桩)。
+/// `qishui:importPlaylist(id, name)` → `ok(Playlist)` / `{ok:false,error}`(ipc.ts 1856-1871)。
+///
+/// 查重兜底:已导入过(按 sourcePlatform + sourceId)直接返回已有摘要。
 #[tauri::command]
-pub fn qishui_user_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn qishui_import_playlist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::api::importer;
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr
+        .first()
+        .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .unwrap_or_default();
+    let name = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if let Some(existing) = importer::find_imported_playlist("qishui", &id, Some(&name)) {
+        return Ok(serde_json::json!({
+            "ok": true,
+            "data": importer::existing_playlist_summary(&existing),
+        }));
+    }
+    let songs = crate::api::qishui::import_playlist_tracks(&id).await;
+    if songs.is_empty() {
+        return Ok(serde_json::json!({ "ok": false, "error": "歌单为空或获取失败" }));
+    }
+    importer::upsert_songs(&songs);
+    let cover = importer::first_song_cover(&songs);
+    let pl = importer::create_imported_playlist(
+        &name,
+        "汽水音乐歌单导入",
+        &songs,
+        cover.as_deref(),
+        &[
+            ("qishuiPlaylistId", serde_json::json!(id)),
+            ("sourcePlatform", serde_json::json!("qishui")),
+            ("sourceId", serde_json::json!(id)),
+        ],
+    );
+    Ok(serde_json::json!({ "ok": true, "data": pl }))
+}
+
+/// `qishui:logout()` → `true`(ipc.ts 1872-1876):异步清会话 + 资料卡。
+#[tauri::command]
+pub async fn qishui_logout(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("qishui:userPlaylists")
+    // TS:`qishuiRequest('logout')` 失败也忽略,资料卡一律清空
+    let _ = crate::api::qishui::qishui_request("logout", &serde_json::json!({})).await;
+    qishui_set_profile(None);
+    Ok(serde_json::json!(true))
 }
 
 
@@ -2226,7 +2313,7 @@ pub async fn qq_user_playlists(args: serde_json::Value) -> Result<serde_json::Va
 
 // ============================== search (1 个) ==============================
 
-/// 已接 netease;其余来源(bili/qq/qishui)联想待后续阶段。
+/// 已接 netease / qishui;bili/qq 联想待后续阶段(ipc.ts 1795-1806)。
 #[tauri::command]
 pub async fn search_suggest(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let arr = args.as_array().cloned().unwrap_or_default();
@@ -2240,6 +2327,10 @@ pub async fn search_suggest(args: serde_json::Value) -> Result<serde_json::Value
             Ok(list) => Ok(list),
             Err(_) => Ok(Value::Array(Vec::new())),
         };
+    }
+    if source == "qishui" {
+        let list = crate::api::qishui::search_suggest(&kw).await;
+        return Ok(serde_json::json!(list));
     }
     Ok(Value::Array(Vec::new()))
 }

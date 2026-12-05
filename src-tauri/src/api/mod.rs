@@ -23,6 +23,8 @@ pub mod netease_lyric;
 pub mod qq_comments;
 pub mod qq_lyrics;
 pub mod qq_search;
+pub mod qishui;
+pub mod qishui_session;
 pub mod qq_url;
 pub mod recognize;
 pub mod secrets;

@@ -1,7 +1,6 @@
 //! prepareAudio 取流编排(Electron `src/main/audio.ts` `prepareAudio` 395-575 的 Rust 移植)。
 //!
-//! 已移植分支:LOCAL / NETEASE / QQMUSIC / KUGOU / BILIBILI(含缓存下载)。
-//! QISHUI 分支待 P5(汽水 API 的 Rust 重实现)完成后接入,当前落到 `unsupported song`。
+//! 已移植分支:LOCAL / NETEASE / QQMUSIC / KUGOU / BILIBILI(含缓存下载)/ QISHUI。
 //! 共享管线:
 //! - 直链 URL 缓存(对应 TS 340-360:TTL 10/8 分钟、上限 100 条、满时按插入序淘汰最早一条)
 //! - 抢占(对应 TS 393-413:同一时刻只保留最新的取流任务;新请求使旧任务失效。
@@ -411,6 +410,26 @@ async fn download_to_cache(
     true
 }
 
+/// QISHUI 直链 → `PreparedAudio`(TS audio.ts 566-573)。
+///
+/// - `url`:`bmedia://proxy/?url=<enc>&referer=<enc https://qishui.douyin.com/>`
+/// - `quality`:`preview ? '试听' : info.quality`
+///
+/// 注意 TS 的 QISHUI 分支**不**返回 `preview` 字段(仅用 quality 文案表达试听)。
+fn qishui_prepared_audio(info: &Value) -> Value {
+    let direct = info["url"].as_str().unwrap_or_default();
+    let preview = info["preview"].as_bool().unwrap_or(false);
+    let quality = info["quality"].as_str().unwrap_or_default();
+    json!({
+        "url": format!(
+            "bmedia://proxy/?url={}&referer={}",
+            percent_encode_component(direct),
+            percent_encode_component("https://qishui.douyin.com/")
+        ),
+        "quality": if preview { "试听" } else { quality },
+    })
+}
+
 // ================= 核心 prepareAudio(TS audio.ts 395-575) =================
 
 /// prepareAudio 核心(LOCAL + NETEASE 分支)。不依赖 AppHandle:
@@ -731,6 +750,29 @@ pub async fn prepare_audio(
         }
     }
 
+    // ---- 汽水音乐分支(TS audio.ts 564-573) ----
+    // 平台明文直链;VIP 曲返回试听片段(preview=true),音质显示「试听」,
+    // 渲染层据此走跨平台垫底。
+    if source == "QISHUI" {
+        let qishui_id = song
+            .get("qishuiId")
+            .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+            .filter(|s| !s.is_empty());
+        if let Some(qishui_id) = qishui_id {
+            if let Some(cb) = progress_cb {
+                cb(json!({ "stage": "resolving" }));
+            }
+            // TS: if (!info) throw new Error('qishui-no-source')
+            let Some(info) = crate::api::qishui::get_audio_url(&qishui_id).await else {
+                return Err("qishui-no-source".into());
+            };
+            if let Some(cb) = progress_cb {
+                cb(json!({ "stage": "done" }));
+            }
+            return Ok(qishui_prepared_audio(&info));
+        }
+    }
+
     Err("unsupported song".into())
 }
 
@@ -866,6 +908,33 @@ mod tests {
         );
         // 网易云分支不带 referer(与 TS audio.ts 452 一致)
         assert!(!netease_proxy_url("https://m704.music.126.net/a.mp3").contains("referer"));
+    }
+
+    #[test]
+    fn qishui_prepared_audio_matches_ts() {
+        // TS audio.ts 566-573:代理 + referer=https://qishui.douyin.com/,quality 全量透传
+        let info = json!({
+            "url": "https://v26-web.douyinvod.com/abc/x.mp3?sign=1&t=2",
+            "quality": "standard",
+            "preview": false,
+        });
+        let out = qishui_prepared_audio(&info);
+        assert_eq!(
+            out["url"],
+            json!(format!(
+                "bmedia://proxy/?url={}&referer={}",
+                percent_encode_component("https://v26-web.douyinvod.com/abc/x.mp3?sign=1&t=2"),
+                percent_encode_component("https://qishui.douyin.com/")
+            ))
+        );
+        assert_eq!(out["quality"], json!("standard"));
+        // QISHUI 分支不返回 preview 字段(只有 quality 文案表达试听)
+        assert!(out.get("preview").is_none());
+
+        // preview → quality 固定为「试听」(忽略原始 quality)
+        let info = json!({"url": "https://v3.douyinvod.com/p.mp3", "quality": "hires", "preview": true});
+        let out = qishui_prepared_audio(&info);
+        assert_eq!(out["quality"], json!("试听"));
     }
 
     #[test]
@@ -1110,8 +1179,8 @@ mod tests {
     async fn prepare_unsupported_source_errors() {
         // 全局抢占计数器与其它 prepare 测试互斥
         let _serial = crate::media::test_lock();
-        // QISHUI 分支 P5 才接入 → unsupported song(BILIBILI/QQ/KUGOU 已实装)
-        let song = json!({"id": "qs-1", "source": "QISHUI", "qishuiId": "123"});
+        // QISHUI 缺 qishuiId → 穿透到 unsupported song(不发网络请求)
+        let song = json!({"id": "qs-1", "source": "QISHUI"});
         let settings = json!({});
         assert_eq!(
             prepare_audio(&settings, &song, false, None).await.unwrap_err(),
