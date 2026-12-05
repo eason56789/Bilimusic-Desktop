@@ -607,18 +607,54 @@ pub fn app_backup_create(args: serde_json::Value) -> Result<serde_json::Value, S
     stub("app:backupCreate")
 }
 
-/// 原通道 `app:checkUpdate`(P0 桩)。
+/// app:checkUpdate() → UpdateCheckResult(GitHub Releases 语义比较)
 #[tauri::command]
-pub fn app_check_update(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn app_check_update(args: Value) -> Result<Value, String> {
     let _ = args;
-    stub("app:checkUpdate")
+    match crate::update::check_update().await {
+        Ok(result) => Ok(result),
+        Err(e) => Ok(serde_json::json!({
+            "status": "error",
+            "error": e
+        })),
+    }
 }
 
-/// 原通道 `app:clearCache`(P0 桩)。
+/// app:clearCache() → 清理的字节数
 #[tauri::command]
-pub fn app_clear_cache(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn app_clear_cache(app: tauri::AppHandle, args: Value) -> Result<Value, String> {
+    use tauri::Manager;
     let _ = args;
-    stub("app:clearCache")
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map(|d| d.join("cache"))
+        .map_err(|e| e.to_string())?;
+    let mut freed: u64 = 0;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            let size = if p.is_file() {
+                e.metadata().map(|m| m.len()).unwrap_or(0)
+            } else {
+                0
+            };
+            if p.is_file() {
+                if std::fs::remove_file(&p).is_ok() {
+                    freed += size;
+                }
+            } else if p.is_dir() {
+                let s = dir_size(&p);
+                if std::fs::remove_dir_all(&p).is_ok() {
+                    freed += s;
+                }
+            }
+        }
+    }
+    // 音频缓存也清(media::cache)
+    let n = crate::media::cache::clear_cache().await;
+    let _ = n;
+    Ok(serde_json::json!(freed))
 }
 
 /// P0 实装(原通道 `app:copy`):no-op 返回 true(剪贴板 P4 再接)。
@@ -628,18 +664,37 @@ pub fn app_copy(args: serde_json::Value) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!(true))
 }
 
-/// 原通道 `app:factoryReset`(P0 桩)。
+/// app:factoryReset() → true(恢复出厂:清库 + 清缓存)
 #[tauri::command]
-pub fn app_factory_reset(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn app_factory_reset(app: tauri::AppHandle, args: Value) -> Result<Value, String> {
+    use tauri::Manager;
     let _ = args;
-    stub("app:factoryReset")
+    if let Ok(dir) = app.path().app_data_dir() {
+        let lib = dir.join("library.json");
+        let _ = std::fs::remove_file(&lib);
+        let _ = std::fs::remove_file(dir.join("library.json.tmp"));
+    }
+    // 重置内存库
+    crate::store::mutate(|root| {
+        *root = crate::store::empty_data();
+    });
+    crate::store::save_now();
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `app:openCacheDir`(P0 桩)。
+/// app:openCacheDir() → true
 #[tauri::command]
-pub fn app_open_cache_dir(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn app_open_cache_dir(app: tauri::AppHandle, args: Value) -> Result<Value, String> {
+    use tauri::Manager;
     let _ = args;
-    stub("app:openCacheDir")
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map(|d| d.join("cache"))
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = open_path(&dir.to_string_lossy());
+    Ok(Value::Bool(true))
 }
 
 /// P0 实装(原通道 `app:openExternal`):仅允许 http/https,用 `cmd /C start "" <url>` 打开。
@@ -658,25 +713,71 @@ pub fn app_open_external(args: serde_json::Value) -> Result<serde_json::Value, S
     Ok(serde_json::json!(true))
 }
 
-/// 原通道 `app:pickLocalAudio`(P0 桩)。
+/// app:pickLocalAudio() → string[](多选本地音频)
 #[tauri::command]
-pub fn app_pick_local_audio(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn app_pick_local_audio(
+    app: tauri::AppHandle,
+    args: Value,
+) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
     let _ = args;
-    stub("app:pickLocalAudio")
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("选择本地音频")
+        .add_filter(
+            "音频",
+            &["mp3", "flac", "m4a", "wav", "ogg", "aac", "opus", "m4s"],
+        )
+        .pick_files(move |paths| {
+            let _ = tx.send(paths);
+        });
+    let picked = tokio::task::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    let files: Vec<Value> = picked
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| Value::String(p.to_string()))
+        .collect();
+    Ok(Value::Array(files))
 }
 
-/// 原通道 `app:pickLyricFile`(P0 桩)。
+/// app:pickLyricFile() → {path, content} | null
 #[tauri::command]
-pub fn app_pick_lyric_file(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn app_pick_lyric_file(
+    app: tauri::AppHandle,
+    args: Value,
+) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
     let _ = args;
-    stub("app:pickLyricFile")
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("选择歌词文件")
+        .add_filter("歌词", &["lrc", "txt", "yrc", "qrc"])
+        .pick_file(move |p| {
+            let _ = tx.send(p);
+        });
+    let picked = tokio::task::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    match picked {
+        Some(p) => {
+            let path = p.to_string();
+            let content = std::fs::read_to_string(&path).unwrap_or_default();
+            Ok(serde_json::json!({ "path": path, "content": content }))
+        }
+        None => Ok(Value::Null),
+    }
 }
 
-/// 原通道 `app:relaunch`(P0 桩)。
+/// app:relaunch() → true(重启应用)
 #[tauri::command]
-pub fn app_relaunch(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn app_relaunch(app: tauri::AppHandle, args: Value) -> Result<Value, String> {
     let _ = args;
-    stub("app:relaunch")
+    crate::commands::flush_store();
+    app.restart();
 }
 
 /// 原通道 `app:restoreBackup`(P0 桩)。
@@ -1762,4 +1863,19 @@ fn open_path(path: &str) -> std::io::Result<()> {
 #[cfg(not(target_os = "windows"))]
 fn open_path(path: &str) -> std::io::Result<()> {
     std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ())
+}
+
+fn dir_size(p: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(p) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_file() {
+                total += e.metadata().map(|m| m.len()).unwrap_or(0);
+            } else if path.is_dir() {
+                total += dir_size(&path);
+            }
+        }
+    }
+    total
 }

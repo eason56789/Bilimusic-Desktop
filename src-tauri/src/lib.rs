@@ -6,6 +6,7 @@ mod commands;
 pub mod downloads;
 pub mod float;
 pub mod store;
+pub mod update;
 
 pub mod api;
 pub mod media;

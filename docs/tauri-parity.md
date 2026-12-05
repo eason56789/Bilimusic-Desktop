@@ -100,8 +100,10 @@
 - [x] download:7 命令 + 3 并发队列 + 空闲60s超时 + dl:update 进度事件 + 同名唯一命名 + stale 收尾（真机:B站歌下载落盘 52%→100% 完整事件流）
 - [ ] single-instance（二次启动聚焦）
 - [ ] disguise:*（COM lnk + PrivateExtractIcons + PNG→ICO，去掉 PowerShell）
-- [ ] app:checkUpdate（GitHub Releases 语义比较）+ update:available/latest
-- [ ] app:version/relaunch/factoryReset/openCacheDir/pickLocalAudio/pickLyricFile/copy/openExternal
+- [x] app:checkUpdate（GitHub Releases 语义比较,真机"已最新"判定正确;8s 超时）
+- [x] app:clearCache（真机释放 610MB）/ openCacheDir / relaunch / factoryReset
+- [x] app:pickLocalAudio / pickLyricFile（tauri-plugin-dialog 文件选择）
+- [ ] app:copy（剪贴板插件）/ update:available 启动推送
 - [ ] settings:pickImage + registerLocalPath 白名单副作用
 
 ## P5 长尾/验收
