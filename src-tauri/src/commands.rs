@@ -1004,81 +1004,107 @@ pub fn download_remove_record(args: serde_json::Value) -> Result<serde_json::Val
 
 // ============================== float (11 个) ==============================
 
-/// 原通道 `float:control`(P0 桩)。
+/// float:control(cmd)(send 型):悬浮窗 → 主窗转发控制指令
 #[tauri::command]
-pub fn float_control(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("float:control")
+pub fn float_control(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(cmd) = arr.first() {
+        crate::float::forward_control(&app, cmd);
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:fitWidth`(P0 桩)。
+/// float:fitWidth(needed|null)(send 型):歌词过长临时加宽
 #[tauri::command]
-pub fn float_fit_width(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("float:fitWidth")
+pub fn float_fit_width(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let needed = arr.first().and_then(Value::as_i64);
+    crate::float::fit_width(&app, needed);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:menuClose`(P0 桩)。
+/// float:menuClose()(send 型)
 #[tauri::command]
-pub fn float_menu_close(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn float_menu_close(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
     let _ = args;
-    stub("float:menuClose")
+    crate::float::menu_close();
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:menuGet`(P0 桩)。
+/// float:menuGet() → FloatMenuState
 #[tauri::command]
-pub fn float_menu_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn float_menu_get(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
     let _ = args;
-    stub("float:menuGet")
+    Ok(crate::float::menu_state(&app))
 }
 
-/// 原通道 `float:menuOpen`(P0 桩)。
+/// float:menuOpen()(send 型)
 #[tauri::command]
-pub fn float_menu_open(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn float_menu_open(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
     let _ = args;
-    stub("float:menuOpen")
+    crate::float::menu_open(&app);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:menuSet`(P0 桩)。
+/// float:menuSet(key, value)(send 型):菜单改设置 → 主窗落盘
 #[tauri::command]
-pub fn float_menu_set(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("float:menuSet")
+pub fn float_menu_set(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let Some(key) = arr.first().and_then(|v| v.as_str()) else {
+        return Ok(Value::Bool(false));
+    };
+    let value = arr.get(1).cloned().unwrap_or(Value::Null);
+    crate::float::forward_menu_set(&app, &serde_json::json!({ "key": key, "value": value }));
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:openMain`(P0 桩)。
+/// float:openMain() → 唤回主窗口
 #[tauri::command]
-pub fn float_open_main(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn float_open_main(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
     let _ = args;
-    stub("float:openMain")
+    crate::float::open_main(&app);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:resetBounds`(P0 桩)。
+/// float:resetBounds() → 恢复默认位置/尺寸
 #[tauri::command]
-pub fn float_reset_bounds(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn float_reset_bounds(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
     let _ = args;
-    stub("float:resetBounds")
+    crate::float::reset_bounds(&app);
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:setBounds`(P0 桩)。
+/// float:setBounds(b)(send 型):用户拖动/缩放后落盘
 #[tauri::command]
-pub fn float_set_bounds(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("float:setBounds")
+pub fn float_set_bounds(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(b) = arr.first() {
+        crate::float::apply_bounds(&app, b);
+    }
+    Ok(Value::Bool(true))
 }
 
-/// 原通道 `float:show`(P0 桩)。
+/// float:show(show) → bool
 #[tauri::command]
-pub fn float_show(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("float:show")
+pub async fn float_show(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let show = arr.first().and_then(Value::as_bool).unwrap_or(true);
+    if show {
+        crate::float::create_async(&app).await?;
+        Ok(Value::Bool(true))
+    } else {
+        Ok(Value::Bool(crate::float::show(&app, false)))
+    }
 }
 
-/// 原通道 `float:state`(P0 桩)。
+/// float:state(state)(send 型):主窗 → 悬浮窗转发歌词状态
 #[tauri::command]
-pub fn float_state(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("float:state")
+pub fn float_state(app: tauri::AppHandle, args: serde_json::Value) -> Result<Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    if let Some(state) = arr.first() {
+        crate::float::forward_state(&app, state);
+    }
+    Ok(Value::Bool(true))
 }
 
 

@@ -3,6 +3,7 @@
 //! P0 不引入任何插件、托盘、悬浮窗或登录窗;窗口行为只用 tauri.conf.json 的默认配置。
 
 mod commands;
+pub mod float;
 pub mod store;
 
 pub mod api;
@@ -214,6 +215,19 @@ pub fn run() {
             }
             // 托盘(隐藏到后台后可唤回)
             setup_tray(app.handle())?;
+            // 恢复上次悬浮歌词窗状态
+            let float_on = crate::store::get_settings()
+                .get("floatLyric")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let float_locked = crate::store::get_settings()
+                .get("floatLyricLocked")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            crate::float::set_locked(float_locked);
+            if float_on {
+                crate::float::show(app.handle(), true);
+            }
             Ok(())
         })
         // 关闭拦截(对齐 Electron closeBehavior: ask / tray / quit)

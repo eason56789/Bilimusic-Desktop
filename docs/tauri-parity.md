@@ -85,7 +85,9 @@
 - [ ] 登出清除站点数据
 
 ## P4 窗口/系统集成
-- [ ] 悬浮歌词窗（下一批）（transparent/alwaysOnTop floating/skipTaskbar/无边框 + 120ms 光标轮询 + 锁定热区 + set_ignore_cursor_events + 边界夹取 + fitWidth + bounds v2 迁移）
+- [x] 悬浮歌词窗（透明/置顶/skipTaskbar/120ms 光标轮询 + 锁定热区穿透 + fitWidth + 位置记忆 + #float 路由,真机创建并渲染）
+- [x] float:* 11 条命令接线（show/state/control/openMain/setBounds/fitWidth/resetBounds/menu*）
+- [d] 关键坑:WebView2 同用户数据目录只允许一个环境 → 多窗口必须共享同一 additionalBrowserArgs（否则 HRESULT 0x8007139F）
 - [ ] 悬浮设置菜单窗（300×352 + 1200ms 离开自动关）+ float:menu* 事件组
 - [ ] float:show/state/control/openMain/setBounds/fitWidth/resetBounds
 - [ ] 托盘（首 hide 时创建、菜单、click 唤回）
