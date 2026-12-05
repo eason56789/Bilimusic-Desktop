@@ -484,3 +484,592 @@ pub async fn resolve_play_url(bvid: &str, cid: Option<i64>, prefer_html5: bool) 
     }
     Err(HttpError(format!("无法获取播放地址 {bvid} (cid {cid})")))
 }
+
+// ============ 搜索归一化(TS searchVideos 129-165 + songFromVideo 105-124) ============
+
+/// TS `parseDuration`:"H:MM:SS"/"M:SS"/秒数 → 秒。
+fn parse_duration_str(d: &str) -> i64 {
+    let parts: Vec<i64> = d
+        .split(':')
+        .map(|p| p.trim().parse::<i64>().unwrap_or(0))
+        .collect();
+    match parts.len() {
+        3 => parts[0] * 3600 + parts[1] * 60 + parts[2],
+        2 => parts[0] * 60 + parts[1],
+        _ => parts.first().copied().unwrap_or(0),
+    }
+}
+
+/// TS `songFromVideo`:搜索/排行原始项 → 统一 Song 形状。
+pub fn song_from_video(
+    bvid: &str,
+    title: &str,
+    author: &str,
+    cover_url: &str,
+    duration: i64,
+    page: u32,
+) -> Value {
+    let strip_html = |s: &str| -> String {
+        let mut out = String::new();
+        let mut in_tag = false;
+        for ch in s.chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    };
+    let id = if page > 1 {
+        format!("{bvid}_p{page}")
+    } else {
+        bvid.to_string()
+    };
+    let cover = if cover_url.starts_with("//") {
+        format!("https:{cover_url}")
+    } else {
+        cover_url.to_string()
+    };
+    serde_json::json!({
+        "id": id,
+        "title": strip_html(title),
+        "artist": if author.is_empty() { "未知".to_string() } else { author.to_string() },
+        "coverUrl": if cover.is_empty() { Value::Null } else { Value::String(cover) },
+        "duration": duration,
+        "source": "BILIBILI",
+        "bvid": bvid,
+        "page": page,
+        "addedAt": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+    })
+}
+
+/// TS `searchVideos`:wbi 搜索(type=video)→ Song[](过滤无 bvid 项;出错返回 [])。
+pub async fn search_videos(keyword: &str, page: u32, order: &str) -> HttpResult<Value> {
+    let json = search(keyword, page, order).await?;
+    let result = json
+        .pointer("/data/result")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let songs: Vec<Value> = result
+        .iter()
+        .filter(|it| it.get("bvid").and_then(Value::as_str).map(|b| !b.is_empty()).unwrap_or(false))
+        .map(|it| {
+            song_from_video(
+                it.get("bvid").and_then(Value::as_str).unwrap_or(""),
+                it.get("title").and_then(Value::as_str).unwrap_or(""),
+                it.get("author").and_then(Value::as_str).unwrap_or("未知"),
+                it.get("pic").and_then(Value::as_str).unwrap_or(""),
+                parse_duration_str(it.get("duration").and_then(Value::as_str).unwrap_or("0:00")),
+                1,
+            )
+        })
+        .collect();
+    Ok(Value::Array(songs))
+}
+
+// ============ 联想词(TS fetchSuggestions 178-195) ============
+
+/// TS `String.prototype.replace(/<[^>]*>/g, '')`:剥掉 HTML 标签。
+/// 与正则语义一致:从 `<` 剥到其后第一个 `>`;若 `>` 不存在则该 `<` 起的尾巴保留。
+/// (`<`/`>` 为 ASCII,多字节 UTF-8 的后续字节恒 >= 0x80,按字节扫描不会切断字符)
+fn strip_html_tags(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'<' {
+            // find '>' in b[i+1..]
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'>' {
+                j += 1;
+            }
+            if j < b.len() {
+                i = j + 1;
+                continue;
+            }
+        }
+        let start = i;
+        i += 1;
+        while i < b.len() && (b[i] & 0xC0) == 0x80 {
+            i += 1;
+        }
+        out.push_str(&s[start..i]);
+    }
+    out
+}
+
+/// TS fetchSuggestions(bilibili.ts 178-195):搜索联想词,返回 string[](JSON 数组)。
+/// TS 整体 try/catch,网络/解析失败返回 [] —— 这里同样折返回空数组,不报 Err。
+pub async fn fetch_suggestions(keyword: &str) -> HttpResult<Value> {
+    let url = format!(
+        "https://s.search.bilibili.com/main/suggest?term={}&main_ver=v1",
+        wbi::ts_encode_component(keyword)
+    );
+    // TS fetch(baseHeaders()):UA/Referer/Origin,不带 cookie
+    let headers = base_headers(None);
+    let json: Value = match http::http_get_text(&url, &headers).await {
+        Ok(resp) => serde_json::from_str(&resp.text).unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
+    // 接口现返回 { result: { tag: [...] } },兼容旧的纯数组结构
+    let raw = match json.get("result") {
+        Some(v) if v.is_array() => v.clone(),
+        Some(v) => v.get("tag").cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let items = raw.as_array().cloned().unwrap_or_default();
+    Ok(Value::Array(
+        items
+            .iter()
+            .map(|it| strip_html_tags(it.get("value").and_then(Value::as_str).unwrap_or("")))
+            .filter(|s| !s.trim().is_empty())
+            .map(Value::String)
+            .collect(),
+    ))
+}
+
+// ============ 视频详情 aid(TS getVideoDetail 232-267 + aidOfBvid 813-822) ============
+
+/// TS commentAidCache:评论翻页每页都需要 oid,避免每页都打一次 view 接口。
+static COMMENT_AID_CACHE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+
+fn comment_aid_cache_cell() -> &'static Mutex<HashMap<String, i64>> {
+    COMMENT_AID_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// TS getVideoDetail 仅取评论路径所需部分(code != 0 / data 缺失 / 网络失败 → None;
+/// TS 内部 catch 返回 null,这里同样折返回 None 而非 Err)。
+async fn get_video_detail_data(bvid: &str) -> Option<Value> {
+    let json = get_json(
+        &format!("https://api.bilibili.com/x/web-interface/view?bvid={bvid}"),
+        None,
+    )
+    .await
+    .ok()?;
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        return None;
+    }
+    let data = json.get("data")?;
+    if data.is_null() {
+        None
+    } else {
+        Some(data.clone())
+    }
+}
+
+/// TS aidOfBvid(bilibili.ts 815-822):aid 缓存 + view 接口;失败返回 0。
+async fn aid_of_bvid(bvid: &str) -> i64 {
+    let hit = {
+        let cache = comment_aid_cache_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.get(bvid).copied().unwrap_or(0)
+    };
+    if hit > 0 {
+        return hit;
+    }
+    let Some(data) = get_video_detail_data(bvid).await else {
+        return 0;
+    };
+    let aid = data.get("aid").and_then(Value::as_i64).unwrap_or(0);
+    if aid > 0 {
+        comment_aid_cache_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(bvid.to_string(), aid);
+    }
+    aid
+}
+
+// ============ 评论(TS getVideoComments 824-961,App gRPC 主路径 + Web 兜底) ============
+
+/// 空评论页(各兜底路径的 `{ total: 0, hasMore: false, comments: [] }`)。
+fn empty_comments() -> Value {
+    json!({ "total": 0, "hasMore": false, "comments": [] })
+}
+
+/// Web 接口 ReplyInfo → CommentItem(TS legacy/ByTime 共用的 replies 映射)。
+/// (rpid 走 serde_json 精确整数转字符串;TS `String(Number)` 对 >2^53 的大 rpid 有精度
+/// 损失,id 仅作不透明键使用,无功能差异)
+fn reply_to_comment(r: &Value) -> Value {
+    let id = match r.get("rpid") {
+        Some(v @ (Value::Number(_) | Value::String(_))) => v.to_string(),
+        _ => "0".to_string(),
+    };
+    json!({
+        "id": id,
+        "user": r.pointer("/member/uname").and_then(Value::as_str).unwrap_or(""),
+        "avatar": r.pointer("/member/avatar").and_then(Value::as_str).unwrap_or(""),
+        "content": r.pointer("/content/message").and_then(Value::as_str).unwrap_or(""),
+        // B站 ctime 是 Unix 秒,统一乘 1000 转毫秒(与网易云评论时间单位一致)
+        "time": r.get("ctime").and_then(Value::as_i64).unwrap_or(0) * 1000,
+        "likes": r.get("like").and_then(Value::as_i64).unwrap_or(0),
+    })
+}
+
+/// TS grpcReplyCursors:gRPC 数值游标(按 bvid+order 记忆;offset=0 表示从头取)。
+/// 值为游标十进制字符串或 "END"。
+static GRPC_REPLY_CURSORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn grpc_reply_cursors_cell() -> &'static Mutex<HashMap<String, String>> {
+    GRPC_REPLY_CURSORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// TS getVideoComments(bilibili.ts 827-867):主路径 App gRPC——匿名可拿全量评论,
+/// "时间排序"不再被服务端降级为 3 条;失败兜底 Web 接口
+/// (热度=legacy sort=2 每页 20;时间=wbi/main,匿名仅 3 条)。
+///
+/// 返回 ipc.ts `api:comments` 消费的形状:
+/// `{ total, hasMore, comments: [{ id, user, avatar, content, time, likes }] }`
+///
+/// `bvid` 视频BV号;`offset` 已加载条数(0=第一页);`order` "hot"=综合热度 / "time"=按时间。
+pub async fn get_video_comments(bvid: &str, offset: i64, order: &str) -> HttpResult<Value> {
+    // 主路径:App gRPC——匿名可拿全量评论
+    let aid = aid_of_bvid(bvid).await;
+    if aid > 0 {
+        let key = format!("{bvid}|{order}");
+        let mut next: u64 = 0;
+        if offset > 0 {
+            let stored = grpc_reply_cursors_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned();
+            match stored {
+                None => {
+                    return Ok(empty_comments());
+                }
+                Some(ref s) if s == "END" => return Ok(empty_comments()),
+                Some(s) => next = s.parse().unwrap_or(0),
+            }
+        }
+        let mode: u64 = if order == "time" { 2 } else { 3 };
+        match bilibili_grpc::fetch_reply_main(
+            aid as u64,
+            mode,
+            next,
+            &bilibili_grpc::get_grpc_buvid(),
+        )
+        .await
+        {
+            Ok(page) => {
+                if page.is_end || page.replies.is_empty() {
+                    grpc_reply_cursors_cell()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key.clone(), "END".to_string());
+                } else {
+                    grpc_reply_cursors_cell()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key.clone(), page.next.to_string());
+                }
+                let comments: Vec<Value> = page
+                    .replies
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "id": r.id,
+                            "user": r.user,
+                            "avatar": r.avatar,
+                            "content": r.content,
+                            // gRPC ctime 是 Unix 秒,统一乘 1000 转毫秒(与网易云评论时间单位一致)
+                            "time": (r.time * 1000) as i64,
+                            "likes": r.likes,
+                        })
+                    })
+                    .collect();
+                return Ok(json!({
+                    "total": page.total,
+                    "hasMore": !page.is_end && !comments.is_empty(),
+                    "comments": comments,
+                }));
+            }
+            Err(e) => {
+                grpc_reply_cursors_cell()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key);
+                eprintln!("[Bilibili] grpc comments failed, fallback to web api: {e}");
+            }
+        }
+    }
+    // 兜底:Web 接口(热度=legacy sort=2 每页20;时间=wbi/main,匿名仅 3 条)
+    if order == "time" {
+        get_video_comments_by_time(bvid, offset).await
+    } else {
+        get_video_comments_legacy(bvid, offset).await
+    }
+}
+
+/// 热度评论兜底:legacy /x/v2/reply sort=2(匿名每页 20 条)。(TS getVideoCommentsLegacy)
+async fn get_video_comments_legacy(bvid: &str, offset: i64) -> HttpResult<Value> {
+    match get_video_comments_legacy_inner(bvid, offset).await {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            eprintln!("[Bilibili] comments error {e}");
+            Ok(empty_comments())
+        }
+    }
+}
+
+async fn get_video_comments_legacy_inner(bvid: &str, offset: i64) -> HttpResult<Value> {
+    let Some(detail) = get_video_detail_data(bvid).await else {
+        return Ok(empty_comments());
+    };
+    let aid = detail.get("aid").and_then(Value::as_i64).unwrap_or(0);
+    // Math.max(1, Math.floor(offset / 20) + 1)
+    let page = (offset / 20 + 1).max(1);
+    let json = get_json(
+        &format!("https://api.bilibili.com/x/v2/reply?type=1&oid={aid}&pn={page}&ps=20&sort=2"),
+        None,
+    )
+    .await?;
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        return Ok(empty_comments());
+    }
+    let d = json.get("data").cloned().unwrap_or(Value::Null);
+    let replies = d
+        .get("replies")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    // total = d.page?.count ?? replies.length
+    let total = d
+        .pointer("/page/count")
+        .and_then(Value::as_i64)
+        .unwrap_or(replies.len() as i64);
+    let cmts: Vec<Value> = replies.iter().map(reply_to_comment).collect();
+    let has_more = (offset + cmts.len() as i64) < total;
+    let mut obj = serde_json::Map::new();
+    obj.insert("total".to_string(), Value::from(total));
+    obj.insert("hasMore".to_string(), Value::from(has_more));
+    obj.insert("comments".to_string(), Value::Array(cmts));
+    Ok(Value::Object(obj))
+}
+
+/// x/v2/reply/wbi/main 的按时间分页游标(存 pagination_reply.offset;offset=0 开新页时覆盖)。
+static TIME_REPLY_CURSORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn time_reply_cursors_cell() -> &'static Mutex<HashMap<String, String>> {
+    TIME_REPLY_CURSORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 按时间排序的评论:x/v2/reply/wbi/main,WBI 签名,mode=2=最新评论(实测 ctime 严格倒序;
+/// legacy 端点的 sort=0 实测恒返回空)。参数与网页端发起的请求逐项一致
+/// (无 ps/next,恒带 pagination_str/seek_rpid/web_location/locate-json)。
+/// 分页用 cursor.pagination_reply.offset(与手机端一致)。
+/// 注意:匿名访问服务端降级为"最新3条 + is_end=true"(浏览器满指纹 cookie 实测同样如此),
+/// 登录(B站扫码)后应返回完整分页——降级结果如实返回,由 UI 提示登录。
+/// (TS getVideoCommentsByTime)
+async fn get_video_comments_by_time(bvid: &str, offset: i64) -> HttpResult<Value> {
+    match get_video_comments_by_time_inner(bvid, offset).await {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            eprintln!("[Bilibili] time comments error {e}");
+            Ok(empty_comments())
+        }
+    }
+}
+
+async fn get_video_comments_by_time_inner(bvid: &str, offset: i64) -> HttpResult<Value> {
+    let Some(detail) = get_video_detail_data(bvid).await else {
+        return Ok(empty_comments());
+    };
+    let aid = detail.get("aid").and_then(Value::as_i64).unwrap_or(0);
+    let mut pagination_offset = String::new();
+    if offset > 0 {
+        let stored = time_reply_cursors_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(bvid)
+            .cloned();
+        match stored {
+            None => {
+                return Ok(empty_comments());
+            }
+            Some(ref s) if s == "END" => return Ok(empty_comments()),
+            Some(s) => pagination_offset = s,
+        }
+    }
+    let params: Vec<(String, String)> = vec![
+        ("oid".to_string(), aid.to_string()),
+        ("type".to_string(), "1".to_string()),
+        ("mode".to_string(), "2".to_string()),
+        // JSON.stringify({ offset: paginationOffset })
+        (
+            "pagination_str".to_string(),
+            json!({ "offset": pagination_offset }).to_string(),
+        ),
+        ("plat".to_string(), "1".to_string()),
+        ("seek_rpid".to_string(), String::new()),
+        ("web_location".to_string(), "1315875".to_string()),
+        (
+            "x-bili-locale-json".to_string(),
+            "{\"c_locale\":{\"language\":\"zh\",\"script\":\"Hans\"},\"always_translate\":false}"
+                .to_string(),
+        ),
+    ];
+    let json = wbi_get(
+        |q| {
+            format!(
+                "https://api.bilibili.com/x/v2/reply/wbi/main?{}",
+                wbi::build_query(q)
+            )
+        },
+        &params,
+        None,
+    )
+    .await?;
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        return Ok(empty_comments());
+    }
+    let d = json.get("data").cloned().unwrap_or(Value::Null);
+    let replies = d
+        .get("replies")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let cursor = d.get("cursor").cloned().unwrap_or(Value::Null);
+    // TS: cursor.pagination_reply && cursor.pagination_reply.offset
+    //     ? String(cursor.pagination_reply.offset) : ''
+    let next_offset = cursor
+        .pointer("/pagination_reply/offset")
+        .filter(|v| !v.is_null())
+        .map(|v| match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default();
+    let is_end = cursor.get("is_end").and_then(Value::as_bool) == Some(true)
+        || replies.is_empty()
+        || next_offset.is_empty();
+    if is_end {
+        time_reply_cursors_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(bvid.to_string(), "END".to_string());
+    } else {
+        time_reply_cursors_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(bvid.to_string(), next_offset);
+    }
+    let comments: Vec<Value> = replies.iter().map(reply_to_comment).collect();
+    let total = cursor.get("all_count").and_then(Value::as_i64).unwrap_or(0);
+    Ok(json!({
+        "total": total,
+        "hasMore": !is_end,
+        "comments": comments,
+    }))
+}
+
+// ============ 字幕(TS getVideoSubtitles 405-423 / fetchSubtitleContent 430-452) ============
+
+/// 字幕轨道列表(x/player/wbi/v2,WBI 签名)。
+/// 返回 `data.subtitle.subtitles` 原始数组(id/lan/lan_doc/subtitle_url/type 等);
+/// code != 0 或网络失败返回空数组(TS catch → [])。
+/// (TS 可选 aid 参数本端口未暴露:调用方仅传 bvid+cid,等价 aid 缺省)
+pub async fn get_video_subtitles(bvid: &str, cid: i64) -> HttpResult<Value> {
+    match get_video_subtitles_inner(bvid, cid).await {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            eprintln!("[Bilibili] subtitles error {e}");
+            Ok(json!([]))
+        }
+    }
+}
+
+async fn get_video_subtitles_inner(bvid: &str, cid: i64) -> HttpResult<Value> {
+    let params: Vec<(String, String)> = vec![
+        ("bvid".to_string(), bvid.to_string()),
+        ("cid".to_string(), cid.to_string()),
+    ];
+    let json = wbi_get(
+        |q| {
+            format!(
+                "https://api.bilibili.com/x/player/wbi/v2?{}",
+                wbi::build_query(q)
+            )
+        },
+        &params,
+        None,
+    )
+    .await?;
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        return Ok(json!([]));
+    }
+    Ok(json
+        .pointer("/data/subtitle/subtitles")
+        .filter(|v| v.is_array())
+        .cloned()
+        .unwrap_or_else(|| json!([])))
+}
+
+/// 字幕 JSON → 歌词行 `[{ timeMs, text }]`(lyrics.ts fetchSubtitleContent 消费的形状:
+/// 按 from*1000 取整为毫秒,content 去首尾空白,空文本行过滤)。
+/// `subtitle_url` 支持 `//` 开头(补 https:);解析/网络失败返回空数组(TS catch → [])。
+pub async fn fetch_subtitle_content(subtitle_url: &str) -> HttpResult<Value> {
+    match fetch_subtitle_content_inner(subtitle_url).await {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            eprintln!("[Bilibili] subtitle fetch error {e}");
+            Ok(json!([]))
+        }
+    }
+}
+
+async fn fetch_subtitle_content_inner(subtitle_url: &str) -> HttpResult<Value> {
+    let full = if subtitle_url.starts_with("//") {
+        format!("https:{subtitle_url}")
+    } else {
+        subtitle_url.to_string()
+    };
+    // TS fetch(full, { headers: baseHeaders() }):不带 cookie
+    let resp = http::http_get_text(&full, &base_headers(None)).await?;
+    // TS: JSON.parse(text);arr = Array.isArray(parsed) ? parsed : (parsed.body ?? [])
+    let parsed: Value = serde_json::from_str(&resp.text)
+        .map_err(|_| HttpError("subtitle json parse failed".to_string()))?;
+    let arr = if parsed.is_array() {
+        parsed
+    } else {
+        parsed.get("body").cloned().unwrap_or(Value::Null)
+    };
+    let items = arr.as_array().cloned().unwrap_or_default();
+    Ok(Value::Array(
+        items
+            .iter()
+            .map(|item| {
+                let from = item.get("from").and_then(Value::as_f64).unwrap_or(0.0);
+                let text = item
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                json!({
+                    // Math.round((item.from ?? 0) * 1000)
+                    "timeMs": (from * 1000.0).round() as i64,
+                    "text": text,
+                })
+            })
+            .filter(|l| {
+                l.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !t.is_empty())
+            })
+            .collect(),
+    ))
+}
+
+// ============ App gRPC 评论模块(移植 src/main/api/bilibili-grpc.ts) ============
+// 以 #[path] 挂载同级文件 src/api/bilibili_grpc.rs(不改动 api/mod.rs);
+// 路径 `crate::api::bilibili::bilibili_grpc`。
+#[path = "bilibili_grpc.rs"]
+pub mod bilibili_grpc;

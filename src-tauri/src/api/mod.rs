@@ -4,11 +4,15 @@
 //! 各模块与 TS 源文件的对应关系见各自模块头注释;对拍/联调测试在 src-tauri/tests/。
 #![allow(dead_code)]
 
+pub mod artist;
 pub mod bilibili;
+pub mod bilibili_grpc;
+pub mod charts;
 pub mod http;
 pub mod kugou_search;
 pub mod kugou_url;
 pub mod lyrics;
+pub mod matching;
 pub mod netease;
 pub mod netease_crypto;
 pub mod netease_lyric;
@@ -16,4 +20,6 @@ pub mod qq_comments;
 pub mod qq_lyrics;
 pub mod qq_search;
 pub mod qq_url;
+pub mod song_hot;
 pub mod wbi;
+pub mod wiki;

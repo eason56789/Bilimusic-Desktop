@@ -179,7 +179,7 @@ fn hex_digit(b: u8) -> Option<u8> {
 
 /// JS `encodeURIComponent` 的等价实现(Cargo.toml 冻结,不引入 percent crate):
 /// 保留 `A-Z a-z 0-9 - _ . ! ~ * ' ( )`,其余按 UTF-8 字节转 `%XX`(大写十六进制)。
-fn percent_encode_component(s: &str) -> String {
+pub(crate) fn percent_encode_component(s: &str) -> String {
     const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
     for &byte in s.as_bytes() {

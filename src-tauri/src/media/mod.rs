@@ -20,12 +20,14 @@
 //!    - 安装下载目录 + 库中 LOCAL 歌曲的放行谓词 [`cache::set_local_allow_hook`]。
 
 pub mod cache;
+pub mod prepare;
 pub mod protocol;
 
 pub use cache::{
     cache_dir, clear_cache, init, is_local_allowed, prune_cache, prune_cache_dir,
     register_local_path, set_local_allow_hook, LocalAllowHook, AUDIO_CACHE_MAX_BYTES,
 };
+pub use prepare::{prepare_audio, prepare_audio_ipc, PrepareGuard};
 pub use protocol::{cover_proxy_url, handle_bmedia, is_allowed_proxy_target, PROXY_HOST_SUFFIXES};
 
 // ---- 以下仅供单测(测试共享全局状态,需互斥) ----

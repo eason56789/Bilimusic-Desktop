@@ -29,46 +29,81 @@ fn main_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
 
 // ============================== api (34 个) ==============================
 
-/// 原通道 `api:artistDetail`(P0 桩)。
+/// api:artistDetail(platform, id) → ok(UnifiedArtistDetail)(ipc.ts:493)
 #[tauri::command]
-pub fn api_artist_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:artistDetail")
+pub async fn api_artist_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = arr
+        .get(1)
+        .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .unwrap_or_default();
+    match crate::api::artist::artist_detail(&platform, &id).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:artistSongs`(P0 桩)。
+/// api:artistSongs(platform, id) → ok(Song[])(ipc.ts:502)
 #[tauri::command]
-pub fn api_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:artistSongs")
+pub async fn api_artist_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = arr
+        .get(1)
+        .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .unwrap_or_default();
+    match crate::api::artist::artist_songs(&platform, &id).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:biliSearch`(P0 桩)。
+/// api:biliSearch(keyword, page, order) → ok(Song[])(ipc.ts:442 原样)
 #[tauri::command]
-pub fn api_bili_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:biliSearch")
+pub async fn api_bili_search(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    let order = arr.get(2).and_then(|v| v.as_str()).unwrap_or("totalrank").to_string();
+    match crate::api::bilibili::search_videos(&kw, page, &order).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:biliSuggest`(P0 桩)。
+/// api:biliSuggest(keyword) → string[](ipc.ts:445 原样)
 #[tauri::command]
-pub fn api_bili_suggest(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:biliSuggest")
+pub async fn api_bili_suggest(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::bilibili::fetch_suggestions(&kw).await {
+        Ok(list) => Ok(list),
+        Err(_) => Ok(serde_json::Value::Array(Vec::new())),
+    }
 }
 
-/// 原通道 `api:chartCatalog`(P0 桩)。
+/// api:chartCatalog(platform) → ok(ChartCatalog)
 #[tauri::command]
-pub fn api_chart_catalog(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:chartCatalog")
+pub async fn api_chart_catalog(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::charts::chart_catalog(&platform).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:chartSongs`(P0 桩)。
+/// api:chartSongs(platform, chartId) → ok(ChartDetail)
 #[tauri::command]
-pub fn api_chart_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:chartSongs")
+pub async fn api_chart_songs(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let platform = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let chart_id = arr.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::charts::chart_songs(&platform, &chart_id).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// TODO(P2 后续):B站评论(bilibili 评论客户端移植后接)、跨平台 findNeteaseMatch。
@@ -226,11 +261,15 @@ pub fn api_desktop_sources(args: serde_json::Value) -> Result<serde_json::Value,
     ]))
 }
 
-/// 原通道 `api:findArtist`(P0 桩)。
+/// api:findArtist(name) → ok(跨平台歌手结果)(ipc.ts:483)
 #[tauri::command]
-pub fn api_find_artist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:findArtist")
+pub async fn api_find_artist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let name = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::artist::find_artist(&name).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// 原通道 `api:getRecognizeToken`(P0 桩)。
@@ -486,18 +525,26 @@ pub fn api_song_detail(args: serde_json::Value) -> Result<serde_json::Value, Str
     stub("api:songDetail")
 }
 
-/// 原通道 `api:songHot`(P0 桩)。
+/// api:songHot(song) → ok({items, errors})(ipc.ts:681 ok 包装)
 #[tauri::command]
-pub fn api_song_hot(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:songHot")
+pub async fn api_song_hot(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song = arr.first().cloned().unwrap_or(serde_json::Value::Null);
+    match crate::api::song_hot::song_hot(&song).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:songWiki`(P0 桩)。
+/// api:songWiki(song) → ok(NeteaseSongWiki)(ipc.ts:746 ok 包装)
 #[tauri::command]
-pub fn api_song_wiki(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:songWiki")
+pub async fn api_song_wiki(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song = arr.first().cloned().unwrap_or(serde_json::Value::Null);
+    match crate::api::wiki::get_song_wiki(&song).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// 原通道 `api:sourcePlaylistSongs`(P0 桩)。

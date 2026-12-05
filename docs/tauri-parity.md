@@ -34,7 +34,12 @@
 - [x] api:neteaseSearch（search_songs 归一化 + 封面批量补齐 + ApiResponse 包装;UI 实测 30 行真机结果）
 - [x] api:neteasePlaylistSongs/Meta/Personalized/ArtistSongs/ArtistDetail（6 项真机联调:热歌榜 200 首/推荐 12/周杰伦 591 歌 1930 万粉丝/海阔天空明细）
 - [x] 接线约定:api:* 命令一律包 ApiResponse({ok,data}/{ok:false,error}),与 ipc.ts ok/err 对齐
-- [~] api:biliSearch / biliSuggest（WBI 签名 + -403/-352 重试 + buvid 引导,客户端已通,命令待接）
+- [x] api:biliSearch（真机 19 条结果）/ biliSuggest（真机 10 条联想）— WBI 签名 + buvid 引导
+- [x] api:chartCatalog / chartSongs（网易云/B站/酷狗,30min TTL;排行榜 UI 真机渲染完整榜单）
+- [x] api:songHot（真机 2 平台热度）/ api:songWiki（真机 摇滚·流行 + Beyond）
+- [x] api:findArtist / artistDetail / artistSongs（跨平台统一,真机命中网易云 6452)
+- [x] 跨平台匹配引擎 findNeteaseMatch / findQqMatch(真机匹配原曲海阔天空)
+- [~] B站评论 gRPC + AI 字幕:客户端(gRPC 帧/protobuf/字幕)已移植,命令接线待下批
 - [ ] api:neteaseSearch(+Playlists/Artists) / neteaseFindArtist / neteaseArtistSongs
 - [x] api:qqSearch(+Playlists/Artists) / qqArtistSongs（musicu.fcg,真机 30 行;2001 配额抖动为 QQ 侧已知特性）
 - [x] api:kugouSearch / kugouArtistSongs（song_search_v2 真机;Kugou 歌单/歌手搜索待后续）

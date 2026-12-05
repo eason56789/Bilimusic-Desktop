@@ -495,6 +495,12 @@ pub async fn personalized() -> HttpResult<Value> {
     .await
 }
 
+
+/// 临时探针(诊断 suggest 用,随 suggest 修复一并删除)
+pub async fn weapi_post_for_probe(path: &str, payload: &str) -> HttpResult<Value> {
+    weapi_post(path, payload).await
+}
+
 // ============ Song 归一化(TS songFromNetease 492-510 + searchSongs 512-542) ============
 
 /// TS `songFromNetease`:网易云 v3/搜索原始对象 → 应用统一 Song 形状。
@@ -607,6 +613,19 @@ pub async fn search_songs(keyword: &str, limit: u32, offset: u32) -> HttpResult<
         "hasMore": has_more,
         "total": total,
     }))
+}
+
+/// TS `searchArtists`(netease.ts 697-705):歌手搜索,返回 `result.artists` 原始数组。
+pub async fn search_artists(keyword: &str, limit: u32) -> HttpResult<Value> {
+    let payload = format!(
+        "{{\"s\":{},\"type\":\"100\",\"limit\":\"{limit}\",\"offset\":\"0\"}}",
+        json_quote(keyword)
+    );
+    let json = weapi_post("/search/get", &payload).await?;
+    Ok(json
+        .pointer("/result/artists")
+        .cloned()
+        .unwrap_or(Value::Array(Vec::new())))
 }
 
 // ============ 官方搜索联想(TS searchSuggest 1023-1054) ============
