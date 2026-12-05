@@ -83,9 +83,38 @@ pub fn init(app_data_dir: PathBuf) -> std::io::Result<()> {
             }
         }
     }
+    migrate_recent_plays(&mut merged);
     let _ = DATA_DIR.set(app_data_dir);
     *store().lock().unwrap_or_else(|e| e.into_inner()) = merged;
     Ok(())
+}
+
+/// 迁移:`recentPlays` 曾被写成裸 id 字符串数组(与 TS RecentPlay 形状不符),
+/// 这里转成 `{ song, playedAt }`;无法解析的条目直接丢弃。
+fn migrate_recent_plays(root: &mut Value) {
+    let songs = root.get("songs").cloned().unwrap_or_else(|| json!({}));
+    let Some(arr) = root
+        .get_mut("recentPlays")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut out: Vec<Value> = Vec::with_capacity(arr.len());
+    let now = now_ms();
+    for item in arr.iter() {
+        match item {
+            // 正确形状:保留
+            Value::Object(o) if o.get("song").is_some() => out.push(item.clone()),
+            // 裸 id:从 songs 表还原
+            Value::String(id) => {
+                if let Some(song) = songs.get(id.as_str()) {
+                    out.push(json!({ "song": song.clone(), "playedAt": now }));
+                }
+            }
+            _ => {}
+        }
+    }
+    *arr = out;
 }
 
 pub fn get_library() -> Value {
@@ -261,12 +290,25 @@ pub fn add_recent(song: &Value) {
     let Some(id) = song.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return;
     };
+    let song = song.clone();
     mutate(|s| {
         if let Some(Value::Object(songs)) = s.get_mut("songs") {
             songs.insert(id.clone(), song.clone());
         }
+        // 形状必须是 { song, playedAt }(shared/types.ts RecentPlay),
+        // 渲染层按 r.song 取数据;存裸 id 会让列表出现 undefined 并整页崩溃
         if let Some(Value::Array(recent)) = s.get_mut("recentPlays") {
-            push_front_unique(recent, Value::String(id), 200);
+            recent.retain(|r| {
+                r.get("song")
+                    .and_then(|x| x.get("id"))
+                    .and_then(Value::as_str)
+                    != Some(id.as_str())
+            });
+            let entry = json!({ "song": song, "playedAt": now_ms() });
+            recent.insert(0, entry);
+            if recent.len() > 200 {
+                recent.truncate(200);
+            }
         }
     });
 }

@@ -293,7 +293,8 @@ export function SongList({
       return n
     })
   }
-  const selSongs = songs.filter((s) => selected.has(s.id))
+  // 防御:上游若传入 undefined 元素(异常存档/数据迁移未完成),不要让整列表崩溃
+  const selSongs = songs.filter((s) => !!s && selected.has(s.id))
   const allSelected = songs.length > 0 && selSongs.length === songs.length
 
   /**

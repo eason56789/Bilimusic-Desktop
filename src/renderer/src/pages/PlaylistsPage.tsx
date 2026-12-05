@@ -2221,7 +2221,11 @@ export function RecentPage() {
   /** 音源加载中禁用播放键 */
   const playerLoading = useStore((s) => s.loading)
   if (!library) return null
-  const songs = library.recentPlays.map((r) => r.song)
+  // 兜底过滤:异常存档可能留下形状不符的元素(裸 id / 缺 song),
+  // 直接 .map 会产出 undefined,使 SongList 的 filter 抛错并白屏整页
+  const songs = library.recentPlays
+    .map((r) => (r && typeof r === 'object' && 'song' in r ? r.song : null))
+    .filter((s): s is NonNullable<typeof s> => !!s && typeof s.id === 'string')
   const ls = library.listenStats
   const listenPart =
     ls && ls.totalMs > 0 ? ` · 今日听歌 ${fmtListenMs(ls.todayMs)} · 累计 ${fmtListenMs(ls.totalMs)}` : ''
