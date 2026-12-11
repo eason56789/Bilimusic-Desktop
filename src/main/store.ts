@@ -539,10 +539,11 @@ export function removeFromPlaylist(playlistId: string, songId: string): Playlist
 
 export function addRecent(song: Song): void {
   data.songs[song.id] = song
+  // 去掉 200 条上限:最近播放按时间完整累积,由用户自行清空管理。
   data.recentPlays = [
     { song, playedAt: Date.now() },
     ...data.recentPlays.filter((r) => r.song.id !== song.id)
-  ].slice(0, 200)
+  ]
   scheduleSave()
 }
 

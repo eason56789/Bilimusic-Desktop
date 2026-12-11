@@ -17,6 +17,7 @@ import {
   lineEndTime
 } from '../src/renderer/src/lib/karaoke'
 import type { BiliPage, Song } from '../src/shared/types'
+import { addRecent, getStore } from '../src/main/store'
 
 let passed = 0
 let failed = 0
@@ -251,6 +252,20 @@ function eq(actual: unknown, expected: unknown, name: string): void {
   eq(assessTimelineIssue(lines([1000, 91000]), 200), null, 'sanity: 末行恰在45%边界附近通过')
   eq(assessTimelineIssue([], 200), null, 'sanity: 空行不评')
   eq(assessTimelineIssue(lines([10000]), undefined), null, 'sanity: 无时长不评')
+}
+
+// ===== addRecent(最近播放不再截断 200 条)=====
+{
+  for (let i = 0; i < 250; i++) {
+    addRecent({ id: `song-${i}`, title: `t${i}`, artist: '', duration: 1, source: 'LOCAL', page: 1, addedAt: i } as Song)
+  }
+  const recent = getStore().recentPlays
+  eq(recent.length, 250, 'recent: 250 首不被截断到 200')
+  eq(recent[0]?.song.id, 'song-249', 'recent: 最新播放置顶')
+  eq(recent[249]?.song.id, 'song-0', 'recent: 最早的仍保留')
+  addRecent({ id: 'song-0', title: 't0', artist: '', duration: 1, source: 'LOCAL', page: 1, addedAt: 999 } as Song)
+  eq(getStore().recentPlays.length, 250, 'recent: 重播不新增条目')
+  eq(getStore().recentPlays[0]?.song.id, 'song-0', 'recent: 重播放到最前')
 }
 
 console.log(`\nunit tests: ${passed} passed, ${failed} failed`)
